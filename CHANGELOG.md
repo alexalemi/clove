@@ -7,6 +7,9 @@
   clove differs from JVM Clojure, what libraries load, and where the docs
   are. The docs site serves it at its root.
 - A docs page on `clove judge` snapshot tests.
+- The cheat sheet PDF prints usage and a description for every name, and
+  covers queues, core.async channels and more of `clojure.set`. `doc` knows
+  about 130 more names, the arithmetic and concurrency functions included.
 - The docs site is published to GitHub Pages on every push to main.
 
 ### Changed

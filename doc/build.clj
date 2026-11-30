@@ -116,22 +116,47 @@ f.oninput=function(){var q=f.value.trim().toLowerCase();
 
 (defn attr [s] (str/replace (clerk/escape s) "\"" "&quot;"))
 
+(defn cheatsheet-usage
+  "Usage and description of every name on the sheet, each once, under the
+  box that first lists it. Printed after the compact sheet; on screen the
+  popups say the same."
+  [sheet]
+  (let [seen (atom #{})
+        fresh? (fn [n] (let [k (:name (clove/doc-info* n))]
+                         (when-not (@seen k) (swap! seen conj k))))]
+    (str "<div class=\"cs-use\"><h1>Usage</h1><div class=\"cs-grid\">"
+         (apply str
+                (for [[sec & boxes] sheet]
+                  (str "<h2>" (clerk/escape sec) "</h2>"
+                       (apply str
+                              (for [[box & rows] boxes
+                                    :let [ns (vec (for [[_ & ns] rows, n ns :when (and (symbol? n) (fresh? n))] n))]
+                                    :when (seq ns)]
+                                (str "<h3>" (clerk/escape box) "</h3><dl>"
+                                     (apply str
+                                            (for [n ns :let [info (clove/doc-info* n), u (usage-of n info)]]
+                                              (str "<div><dt>" (clerk/escape (if (seq u) (str/replace u "\n" "  ") (str n))) "</dt>"
+                                                   "<dd>" (clerk/escape (:doc info)) "</dd></div>")))
+                                     "</dl>"))))))
+         "</div></div>")))
+
 (defn cheatsheet-html []
   (clove/ensure-docs!)
-  (require '[clojure.set :as set] 'clojure.walk 'clojure.data)
+  (require '[clojure.set :as set] 'clojure.walk 'clojure.data
+           '[clojure.core.async :as async] '[clojure.data.priority-map :refer [priority-map]])
   (let [sheet (read-string (slurp "doc/cheatsheet.edn"))
         in-ref (set (for [[_ es] (ref-entries), [n] es] n))
-        on-sheet (set (for [[_ & bs] sheet, [_ & rs] bs, [_ & ns] rs, n ns :when (symbol? n)] (str n)))
+        on-sheet (set (for [[_ & bs] sheet, [_ & rs] bs, [_ & ns] rs, n ns :when (symbol? n)] (:name (clove/doc-info* n))))
         item (fn [n]
                (if (string? n)
                  (str "<code>" (clerk/escape n) "</code>")
-                 (let [k (str n), info (clove/doc-info* n)]
+                 (let [info (clove/doc-info* n), k (:name info)]
                    (str "<a class=\"cs\" href=\"" (if (in-ref k) (str "reference.html#" (anchor k)) "#")
                         "\" data-u=\"" (attr (usage-of k info))
-                        "\" data-d=\"" (attr (or (:doc info) "")) "\">" (clerk/escape k) "</a>"))))]
+                        "\" data-d=\"" (attr (or (:doc info) "")) "\">" (str/replace (clerk/escape (str n)) "/" "/<wbr>") "</a>"))))]
     (when-let [left (seq (remove on-sheet (sort in-ref)))]
       (println "site: documented but not on the cheat sheet:" (str/join " " left)))
-    (str "<h1>Cheat sheet</h1>"
+    (str "<div class=\"cs-head\"><img src=\"logo-horizontal.svg\" alt=\"clove\"><h1>Cheat sheet</h1></div>"
          "<p class=\"cs-intro\">The core of clove, grouped by what you're trying to do. Point at a name to see "
          "how to call it and what it does; click to keep it open. <a href=\"cheatsheet.pdf\">Printable PDF</a>.</p>"
          "<div id=\"cs-pop\" hidden></div>"
@@ -148,6 +173,7 @@ f.oninput=function(){var q=f.value.trim().toLowerCase();
                                                    (str/join " " (map item names)) "</td></tr>")))
                                      "</table></div>"))))))
          "</div>"
+         (cheatsheet-usage sheet)
          "<p class=\"cs-foot\">" (str/trim (:out (sh (str (clove/exe-dir*) "/clove version")))) " · " repo "</p>")))
 
 (def cheatsheet-css "
@@ -165,25 +191,41 @@ body.wide .site{grid-template-columns:200px minmax(0,1fr);max-width:1500px}
 .cs-box td code{background:none;padding:0}
 a.cs{text-decoration:none;color:var(--link)}
 a.cs:hover{text-decoration:underline}
-.cs-foot{display:none}
+.cs-foot,.cs-use,.cs-head img{display:none}
 #cs-pop{position:fixed;z-index:5;max-width:420px;background:var(--paper);border:1px solid var(--accent);
   border-radius:8px;padding:.6rem .8rem;box-shadow:0 6px 24px rgba(0,0,0,.18);font-size:14px}
 #cs-pop pre{margin:0 0 .35rem;white-space:pre-wrap;font-weight:600;color:var(--link)}
 #cs-pop .cs-more{font-size:12.5px;margin-top:.35rem}
 #cs-pop p{margin:.2rem 0}
 @media print{
-  @page{size:letter landscape;margin:.9cm}
+  @page{size:letter landscape;margin:.9cm .9cm 1.2cm;
+    @bottom-left{content:'alexalemi.com/clove';font:7pt sans-serif;color:#6b6650}
+    @bottom-right{content:counter(page) ' / ' counter(pages);font:7pt sans-serif;color:#6b6650}}
+  :root{color-scheme:light;--paper:#fff;--surface:#ecebdf;--ink:#47422f;--ink-soft:#6b6650;--rule:#d6d3c2;--link:#364c3b}
+  *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
   header.site,aside.side,nav.pn,footer.clove,#clerk-bar,.cs-intro,#cs-pop{display:none!important}
   body{background:#fff;font-size:9pt}
   .site{display:block;max-width:none;padding:0}.site main{margin:0}
-  h1{font-size:15pt;margin:0 0 .2rem}
-  .cs-grid h2{font-size:10pt;margin:.35rem 0 .2rem;column-span:none}
-  .cs-grid{columns:4;column-gap:.5cm}
-  .cs-box{padding:.15rem .3rem;margin-bottom:.25rem;background:none;border:1px solid #d6d3c2;border-radius:4px}
-  .cs-box h3{font-size:8.5pt;margin:0}
+  .cs-head{display:flex;align-items:center;gap:.5cm;border-bottom:1.5pt solid var(--accent);padding-bottom:.12cm;margin-bottom:.2cm}
+  .cs-head img{display:block;height:1.1cm;width:auto}
+  h1{font-size:15pt;margin:0;color:var(--link)}
+  .cs-grid h2,.cs-grid h2:first-child{font-size:9.5pt;margin:.3rem 0 .25rem;padding:.12rem .35rem;line-height:1.2;column-span:none;
+    color:#fff;background:#364c3b;border:0;border-radius:4px;break-after:avoid}
+  .cs-grid{columns:4;column-gap:.4cm}
+  .cs-box{padding:.15rem .3rem;margin-bottom:.25rem;border:1px solid var(--rule);border-radius:4px;background:#f6f7f1}
+  .cs-box h3,.cs-use h3{font-size:8.5pt;margin:0;color:var(--link);break-after:avoid}
   .cs-box table{font-size:7pt;line-height:1.35}
   .cs-box th{font-size:6.5pt;line-height:1.5}
   a.cs{color:#364c3b}
+  .cs-box td a{display:inline-block;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+  .cs-use{display:block;break-before:page}
+  .cs-use .cs-grid{columns:3}
+  .cs-use h1{margin-bottom:.15cm}
+  .cs-use h3{margin-top:.25rem;border-bottom:.75pt solid var(--accent)}
+  .cs-use dl{margin:.1rem 0}
+  .cs-use dl div{break-inside:avoid;margin-bottom:.14rem}
+  .cs-use dt{font:600 6.8pt/1.3 var(--font-mono);color:#364c3b;white-space:pre-wrap;overflow-wrap:anywhere;font-variant-ligatures:none;font-feature-settings:'liga' 0,'calt' 0}
+  .cs-use dd{font:7.4pt/1.25 var(--font-body);color:var(--ink);margin:0 0 0 .5rem}
   .cs-foot{display:block;font:7pt var(--font-head);color:#6b6650;margin-top:.3rem}}
 ")
 

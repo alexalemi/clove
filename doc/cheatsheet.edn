@@ -7,21 +7,21 @@
 [["Basics"
   ["Numbers"
    ["Literals" "42" "-1.5" "22/7" "1N" "0xff" "2r1010" "1e9" "##Inf"]
-   ["Arithmetic" + - * / quot rem mod inc dec abs max min]
+   ["Arithmetic" + - * / quot rem mod inc dec abs max min max-key min-key]
    ["Overflow" +' -' *' inc' unchecked-add unchecked-multiply]
    ["Compare" = not= == < > <= >= compare]
    ["Test" zero? pos? neg? even? odd? number? integer? int? double? ratio? NaN?]
    ["Convert" int long double bigint rationalize numerator denominator parse-long parse-double]
    ["Random" rand rand-int rand-nth shuffle random-uuid]
-   ["Bits" bit-and bit-or bit-xor bit-not bit-shift-left bit-shift-right]
+   ["Bits" bit-and bit-or bit-xor bit-not bit-shift-left bit-shift-right bit-test]
    ["Math" Math/sqrt Math/pow Math/floor Math/ceil Math/round Math/log Math/sin Math/PI]]
   ["Strings"
    ["Build" str format pr-str prn-str with-out-str str/join]
    ["Use" count subs str/split str/split-lines str/index-of str/includes? str/starts-with? str/ends-with?]
    ["Search" str/last-index-of re-find]
-   ["Change" str/upper-case str/lower-case str/capitalize str/trim str/triml str/trimr str/replace str/reverse]
+   ["Change" str/escape str/upper-case str/lower-case str/capitalize str/trim str/triml str/trimr str/replace str/reverse]
    ["Test" string? str/blank? char?]
-   ["Parse" read-string parse-long parse-double parse-boolean keyword symbol name namespace]]
+   ["Parse" read-string edn/read-string parse-uuid parse-long parse-double parse-boolean keyword symbol name namespace]]
   ["Regex"
    ["Literal" "#\"a+b\""]
    ["Match" re-find re-matches re-seq re-groups re-matcher re-pattern]
@@ -58,7 +58,12 @@
   ["Sets"
    ["Make" "#{}" hash-set set sorted-set sorted-set-by]
    ["Change" conj disj]
-   ["clojure.set" set/union set/intersection set/difference set/subset? set/superset? set/rename-keys set/index]]
+   ["clojure.set" set/union set/intersection set/difference set/subset? set/superset? set/rename-keys set/index
+    set/select set/project set/join set/rename set/map-invert]]
+  ["Queues"
+   ["FIFO" clojure.lang.PersistentQueue/EMPTY]
+   ["Priority" priority-map]
+   ["Use" conj peek pop]]
   ["Nested data"
    ["Paths" get-in assoc-in update-in]
    ["Walk" clojure.walk/postwalk clojure.walk/prewalk clojure.walk/keywordize-keys]
@@ -67,26 +72,29 @@
  ["Sequences"
   ["Make a seq"
    ["From data" seq vals keys rseq subseq rsubseq]
-   ["Generate" range repeat repeatedly iterate cycle lazy-seq]
+   ["Generate" range repeat repeatedly iterate iteration cycle lazy-seq]
    ["Combine" concat interleave interpose]]
   ["Take part of one"
-   ["From the front" first second next rest take drop take-while drop-while nthrest]
+   ["From the front" first second ffirst next nnext rest take drop take-while drop-while nthrest]
    ["From the back" last butlast take-last drop-last]
    ["By value" filter remove keep distinct dedupe]
-   ["By position" nth take-nth rand-nth]]
+   ["By position" nth take-nth rand-nth random-sample]]
   ["Transform"
-   ["Each item" map map-indexed keep-indexed mapcat]
+   ["Each item" map map-indexed keep-indexed mapcat pmap replace]
    ["Reorder" sort sort-by reverse shuffle]
-   ["Group" partition partition-all partition-by group-by split-at split-with]
+   ["Group" partition partition-all partition-by partitionv partitionv-all group-by
+    split-at splitv-at split-with]
    ["Flatten" flatten tree-seq]]
   ["Consume"
    ["Reduce" reduce reductions reduce-kv transduce frequencies]
    ["Find" some first filter every? not-every?]
+   ["Count" count bounded-count]
    ["Side effects" doseq dorun doall run!]]
   ["Transducers"
    ["Use" transduce into sequence eduction]
    ["Compose" comp map filter remove take drop mapcat cat partition-all dedupe]
-   ["Stop early" reduced reduced? unreduced]]]
+   ["Stop early" reduced reduced? unreduced halt-when]
+   ["Reducing fns" completing]]]
 
  ["Functions"
   ["Define"
@@ -138,6 +146,10 @@
    ["Delay" delay force realized?]
    ["Future" future future-done? future-cancel]
    ["Promise" promise deliver]]
+  ["Channels (clojure.core.async)"
+   ["Make" async/chan async/go async/timeout async/close!]
+   ["In go" async/<! async/>! async/alts!]
+   ["Blocking" async/<!! async/>!!]]
   ["Volatiles"
    ["Use" volatile! vreset! vswap!]]]
 
@@ -147,13 +159,14 @@
    ["Look around" *ns* find-ns all-ns ns-publics resolve]]
   ["Files and processes"
    ["Read" slurp line-seq read-line]
+   ["Close" with-open]
    ["Write" spit println print prn printf]
    ["Run" sh]
    ["Args" *args* *command-line-args*]]
   ["REPL"
    ["Look up" doc source dir apropos find-doc]
    ["Results" *1 *2 *3 *e pst]
-   ["Debug" dbg time tap> add-tap]
+   ["Debug" dbg time tap> add-tap remove-tap]
    ["Browse" pprint inspect]
    ["Skip" comment "#_"]]]
 

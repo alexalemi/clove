@@ -1593,12 +1593,13 @@
 (assert= "<p>x</p><table><tbody><tr><td>k</td><td>v</td></tr></tbody></table>"
          (clerk/md->html "x\n\n| | |\n|---|---|\n| k | v |"))
 (assert= "<blockquote><p>q <em>r</em> s</p></blockquote><p>t</p>" (clerk/md->html "> q *r*\n> s\n\nt"))
-;; every name on the docs site's cheat sheet exists here
+;; every name on the docs site's cheat sheet exists here and has a docstring
 (when-let [cs (clove/slurp-maybe "doc/cheatsheet.edn")]
   (clove/ensure-docs!)
-  (require '[clojure.set :as set] 'clojure.walk 'clojure.data)
+  (require '[clojure.set :as set] 'clojure.walk 'clojure.data
+           '[clojure.core.async :as async] '[clojure.data.priority-map :refer [priority-map]])
   (assert= [] (vec (for [[_ & boxes] (read-string cs), [_ & rows] boxes, [_ & names] rows, n names
-                         :when (and (symbol? n) (nil? (clove/doc-info* n)))]
+                         :when (and (symbol? n) (nil? (:doc (clove/doc-info* n))))]
                      n))))
 ; notebook css inlines brand/palette.css's tokens verbatim, in order
 (when-let [pal (clove/slurp-maybe "brand/palette.css")]
