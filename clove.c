@@ -282,7 +282,8 @@ struct Clove {
         /* A subvec is a slice of a backing vector: root/shift/tail are the
          * backing's (tail copied), bcount its count, off the slice start;
          * count is the slice length. bcount == 0 marks a plain vector. Only
-         * vec_nth reads a slice; everything that edits flattens it first. */
+         * vec_nth reads a slice; edits flatten it first, except conj and
+         * vec_push_front. */
         struct { Clove *root; Clove **tail; uint32_t count; uint32_t edit_id;
                  uint8_t shift; uint8_t taillen; bool alive;
                  uint32_t off, bcount; } vec;
@@ -619,6 +620,7 @@ static BOOL WINAPI clove_ctrl_handler(DWORD t) {
     if (t == CTRL_C_EVENT) { g_interrupt = 1; return 1; }
     return 0;   /* CTRL_BREAK etc: default handling */
 }
+
 #endif
 static const char *err_src_text;   /* retained main-script source */
 static const char *err_src_name;   /* its display name */
@@ -3351,6 +3353,8 @@ static Clove *vec_flatten(Clove *v) {
 /* (subvec v start end) as an O(1) slice sharing v's trie. */
 static Clove *vec_slice(Clove *v, size_t start, size_t end) {
     if (start == end) return mk_empty_vec();
+    Clove *volatile keep = v;   /* vec_cell allocates holding only v's tail pointer */
+    (void)keep;
     uint32_t off = v->as.vec.off, bcount = v->as.vec.bcount;
     if (!bcount) bcount = v->as.vec.count;      /* slicing a plain vector */
     Clove *nv = vec_cell(v->as.vec.root, v->as.vec.shift, (uint32_t)(end - start),
@@ -3360,7 +3364,25 @@ static Clove *vec_slice(Clove *v, size_t start, size_t end) {
     return nv;
 }
 
+/* The plain vector a slice is a window on. */
+static Clove *vec_backing(Clove *v) {
+    return vec_cell(v->as.vec.root, v->as.vec.shift, v->as.vec.bcount,
+                    v->as.vec.tail, v->as.vec.taillen, NULL);
+}
+
 static Clove *vec_conj1(Clove *v, Clove *x) {
+    uint32_t len = v->as.vec.count, off = v->as.vec.off;
+    /* A slice writes the slot after its end in the backing, so a queue
+     * (subvec 1 + conj) is O(1). Once the unused part far outweighs what is
+     * left, flatten instead: that releases it, at amortized O(1). */
+    if (v->as.vec.bcount && v->as.vec.bcount - len <= 4 * len + 128) {
+        Clove *nv = vec_assoc_idx(vec_backing(v), off + len, x);
+        nv->as.vec.bcount = nv->as.vec.count;
+        nv->as.vec.off = off;
+        nv->as.vec.count = len + 1;
+        nv->meta = v->meta;
+        return nv;
+    }
     if (v->as.vec.bcount) v = vec_flatten(v);
     uint32_t cnt = v->as.vec.count;
     if (cnt - vec_tailoff(v) < 32) {  /* room in tail: the cheap path */
@@ -3424,6 +3446,29 @@ static Clove *vec_assoc_idx(Clove *v, size_t i, Clove *x) {
                         v->as.vec.tail, v->as.vec.taillen, NULL);
     nv->meta = v->meta;
     return nv;
+}
+
+/* (clove/vec-push-front* v x): v with x before it, amortized O(1). A slice
+ * writes the slot before its start; with none free, rebuild with room. */
+static Clove *prim_vec_push_front(CloveEnv *env, Clove **argv, int nargs) {
+    (void)env; (void)nargs;
+    Clove *v = argv[0];
+    uint32_t len = v->as.vec.count, off = v->as.vec.off;
+    Clove *b;
+    if (v->as.vec.bcount && off) {
+        b = vec_backing(v);
+    } else {
+        off = len + 32;
+        Clove *a[2] = { mk_empty_vec(), NULL };
+        Clove *t = prim_transient(NULL, a, 1);
+        for (uint32_t i = 0; i < off + len; i++) {
+            a[0] = t; a[1] = i < off ? NIL : vec_nth(v, i - off);
+            prim_conj_bang(NULL, a, 2);
+        }
+        a[0] = t;
+        b = prim_persistent_bang(NULL, a, 1);
+    }
+    return vec_slice(vec_assoc_idx(b, off - 1, argv[1]), off - 1, off + len);
 }
 
 /* ── transient vectors: in-place edits behind transient/persistent! ──
@@ -9928,6 +9973,11 @@ static Clove *prim_println(CloveEnv *env, Clove **argv, int nargs) {
 
 static Clove *prim_str(CloveEnv *env, Clove **argv, int nargs) {
     (void)env;
+    if (nargs == 1 && argv[0] != NIL && argv[0]->tag == CLOVE_INT) {
+        char buf[24];
+        int n = snprintf(buf, sizeof buf, "%lld", (long long)argv[0]->as.i);
+        return mk_str(buf, (size_t)n);
+    }
     SBuf sb = {0};
     sb_grow(&sb, 1); sb.data[0] = '\0';
     for (int ai_ = 0; ai_ < nargs; ai_++) {
@@ -10416,6 +10466,10 @@ static Clove *prim_double_array(CloveEnv *env, Clove **argv, int nargs) {
 static Clove *prim_aget(CloveEnv *env, Clove **argv, int nargs) {
     need_nargs(nargs, 2, "aget");
     Clove *a = argv[0];
+    for (; nargs > 2; nargs--, argv++) {   /* (aget a i j ..): walk in */
+        Clove *step[2] = {a, argv[1]};
+        a = prim_aget(env, step, 2);
+    }
     if (a != NIL && a->tag == CLOVE_IARRAY) {
         int64_t i = as_int(argv[1], "aget");
         if (i < 0 || i >= (int64_t)a->as.iarr.n)
@@ -10429,6 +10483,15 @@ static Clove *prim_aget(CloveEnv *env, Clove **argv, int nargs) {
 
 static Clove *prim_aset(CloveEnv *env, Clove **argv, int nargs) {
     need_nargs(nargs, 3, "aset");
+    if (nargs > 3) {                       /* (aset a i j .. v): walk in */
+        Clove *a = argv[0];
+        for (; nargs > 3; nargs--, argv++) {
+            Clove *step[2] = {a, argv[1]};
+            a = prim_aget(env, step, 2);
+        }
+        Clove *last[3] = {a, argv[1], argv[2]};
+        return prim_aset(env, last, 3);
+    }
     Clove *a = argv[0];
     if (a != NIL && a->tag == CLOVE_IARRAY) {
         int64_t i = as_int(argv[1], "aset");
@@ -10488,6 +10551,26 @@ static Clove *prim_get(CloveEnv *env, Clove **argv, int nargs) {
         }
     }
     return dflt;
+}
+
+static Clove *prim_get_in(CloveEnv *env, Clove **argv, int nargs) {
+    need_nargs(nargs, 2, "get-in");
+    Clove *m = argv[0], *ks = argv[1];
+    Clove *missing = nargs > 2 ? alloc(CLOVE_EMPTY) : NIL;   /* a fresh cell: no value is it */
+    if (ks != NIL && ks->tag == CLOVE_VECTOR) {
+        for (size_t i = 0; i < vec_len(ks); i++) {
+            Clove *a[3] = {m, vec_nth(ks, i), missing};
+            m = prim_get(env, a, 3);
+            if (m == missing && nargs > 2) return argv[2];
+        }
+        return m;
+    }
+    for (Clove *l = to_seq(ks); l != NIL && l->tag == CLOVE_LIST; l = to_seq(l->as.cons.tail)) {
+        Clove *a[3] = {m, l->as.cons.head, missing};
+        m = prim_get(env, a, 3);
+        if (m == missing && nargs > 2) return argv[2];
+    }
+    return m;
 }
 
 static Clove *prim_assoc(CloveEnv *env, Clove **argv, int nargs) {
@@ -10598,6 +10681,7 @@ static Clove *prim_vals(CloveEnv *env, Clove **argv, int nargs) {
 static Clove *prim_contains_p(CloveEnv *env, Clove **argv, int nargs) {
     need_nargs(nargs, 2, "contains?");
     Clove *coll = argv[0];
+    if (coll != NIL && coll->tag == CLOVE_ATOM && is_jcoll(coll)) coll = coll->as.atom.value;
     Clove *k = argv[1];
     if (coll == NIL) return FALSE;
     if (coll->tag == CLOVE_MAP) {
@@ -15309,8 +15393,29 @@ static Clove *prim_format(CloveEnv *env, Clove **argv, int nargs) {
                 }
                 if (v->tag != CLOVE_INT && v->tag != CLOVE_BIGINT)
                     clove_error_cls("IllegalFormatConversionException", "%c != %s", conv, val_type_name(v));
-                snprintf(cfmt, sizeof cfmt, "%%%sll%c", spec, conv);
-                sb_printf(&out, cfmt, (long long)as_int(v, "format"));
+                if (v->tag == CLOVE_BIGINT && conv != 'o') {   /* any magnitude */
+                    char *d;
+                    if (conv == 'd') d = big_to_decimal(v);
+                    else {
+                        d = xmalloc(v->as.big.n * 8 + 3);
+                        char *w = d;
+                        if (v->as.big.sign < 0) *w++ = '-';
+                        uint32_t k = v->as.big.n;
+                        bool up = conv == 'X';
+                        w += sprintf(w, up ? "%X" : "%x", k ? (unsigned)v->as.big.mag[--k] : 0u);
+                        for (; k > 0; ) w += sprintf(w, up ? "%08X" : "%08x", (unsigned)v->as.big.mag[--k]);
+                    }
+                    fmt_pad_num(&out, d, spec, true);
+                    free(d);
+                    break;
+                }
+                {
+                    long long n = (long long)as_int(v, "format");
+                    /* "%02x" of a byte (there is no byte type): two digits, as Java */
+                    if ((conv == 'x' || conv == 'X') && strcmp(spec, "02") == 0 && n < 0 && n >= -128) n &= 0xff;
+                    snprintf(cfmt, sizeof cfmt, "%%%sll%c", spec, conv);
+                    sb_printf(&out, cfmt, n);
+                }
                 break;
             case 'f': case 'e': case 'E': case 'g': case 'G':
                 /* Java formats a BigDecimal's %f from its exact value, HALF_UP:
@@ -15968,10 +16073,9 @@ static Clove *prim_pop(CloveEnv *env, Clove **argv, int nargs) {
         if (v->as.vec.taillen > 1)  /* fast path: shrink the tail */
             return vec_cell(v->as.vec.root, v->as.vec.shift, cnt - 1,
                             v->as.vec.tail, (uint8_t)(v->as.vec.taillen - 1), NULL);
-        /* tail would empty: rebuild (rare — every 32nd pop) */
-        Clove *nv = mk_empty_vec();
-        for (size_t i = 0; i + 1 < cnt; i++) nv = vec_conj1(nv, vec_nth(v, i));
-        return nv;
+        /* the tail would empty: pop! takes the trie's last leaf as the new one */
+        Clove *t = prim_transient(env, &v, 1);
+        return prim_persistent_bang(env, (Clove *[]){ prim_pop_bang(env, &t, 1) }, 1);
     }
     if (v == NIL) return NIL;                       /* (pop nil) is nil */
     if (v->tag == CLOVE_EMPTY) clove_error_cls("IllegalStateException", "Can't pop empty list");
@@ -16409,14 +16513,20 @@ static const char *PRELUDE =
     "(defn min [x & xs] (reduce (fn [a b] (cond (< a b) a (> a b) b (and (double? a) (clove/nan?* a)) a :else b)) x xs))\n"
     "(defn complement [f] (fn [& args] (not (apply f args))))\n"
     "(defn constantly [x] (fn [& args] x))\n"
-    "(defn comp [& fs]\n"
-    "  (if (empty? fs)\n"
-    "    identity\n"
-    "    (reduce (fn [f g] (fn [& args] (f (apply g args)))) fs)))\n"
-    "(defn partial [f & pre] (fn [& args] (apply f (concat pre args))))\n"
+    "(defn comp\n"
+    "  ([] identity)\n"
+    "  ([f] f)\n"
+    "  ([f g] (fn ([] (f (g))) ([x] (f (g x))) ([x y] (f (g x y))) ([x y & args] (f (apply g x y args)))))\n"
+    "  ([f g & fs] (reduce comp (comp f g) fs)))\n"
+    "(defn partial\n"
+    "  ([f] f)\n"
+    "  ([f a] (fn ([] (f a)) ([x] (f a x)) ([x y] (f a x y)) ([x y & args] (apply f a x y args))))\n"
+    "  ([f a b] (fn ([] (f a b)) ([x] (f a b x)) ([x y] (f a b x y)) ([x y & args] (apply f a b x y args))))\n"
+    "  ([f a b & more] (fn [& args] (apply f a b (concat more args)))))\n"
     /* reduce over `from` itself, not (seq from): a reify IReduce reduces itself */
     "(defn into [to from]\n"
-    "  (cond (vector? to) (persistent! (reduce conj! (transient to) from))\n"
+    "  (cond (and (meta to) (clove/queue? to)) (reduce conj to from)\n"   /* a transient would flatten it */
+    "        (vector? to) (persistent! (reduce conj! (transient to) from))\n"
     "        (clove/editable? to)\n"
     "        (let [r (persistent! (reduce conj! (transient to) from)) mt (meta to)]\n"
     "          (if mt (with-meta r mt) r))\n"
@@ -16525,7 +16635,12 @@ static const char *PRELUDE =
     "    (reduce (fn [m x] (let [k (f x)] (assoc! m k (conj (get m k []) x)))) (transient {}) coll)))\n"
     "(defn clove/frequencies-reduce [coll]\n"
     "  (persistent! (reduce (fn [m x] (assoc! m x (inc (get m x 0)))) (transient {}) coll)))\n"
-    "(defn juxt [& fs] (fn [& args] (mapv (fn [f] (apply f args)) fs)))\n"
+    "(defn juxt\n"
+    "  ([f] (fn [& args] [(apply f args)]))\n"
+    "  ([f g] (fn ([x] [(f x) (g x)]) ([& args] [(apply f args) (apply g args)])))\n"
+    "  ([f g & more]\n"
+    "   (let [fs (apply vector f g more)]\n"
+    "     (fn ([x] (mapv (fn [f] (f x)) fs)) ([& args] (mapv (fn [f] (apply f args)) fs))))))\n"
     "(defn sort-by\n"
     "  ([f coll] (sort (fn [a b] (< (compare (f a) (f b)) 0)) coll))\n"
     /* comparator arity: cmp may be a boolean pred (>) or 3-way (compare) */
@@ -16533,10 +16648,6 @@ static const char *PRELUDE =
     "   (sort (fn [a b] (let [r (cmp (f a) (f b))]\n"
     "                     (if (number? r) (neg? r) r))) coll)))\n"
     /* associative utilities */
-    "(defn get-in\n"
-    "  ([m ks] (reduce get m ks))\n"
-    "  ([m ks d] (let [r (reduce (fn [acc k] (if (nil? acc) nil (get acc k))) m ks)]\n"
-    "              (if (nil? r) d r))))\n"
     "(defn select-keys [m ks]\n"
     "  (reduce (fn [acc k] (if (contains? m k) (assoc acc k (get m k)) acc)) {} ks))\n"
     /* string helpers */
@@ -16560,16 +16671,39 @@ static const char *PRELUDE =
     "       (recur (inc ~(nth bindings 0))))))\n"
     /* multi-binding doseq nests: (doseq [a as b bs] ...) iterates b per a */
     /* doseq supports the same binding modifiers as for (:let/:when/:while) */
+    /* a binding's modifiers up to its last :while, when that is not simply the
+       first: expands to `inner`, or () where a :when fails, or ::stop where a
+       :while does (for and doseq end the binding's seq on it) */
+    "(defn clove/late-while [more]\n"
+    "  (loop [i 0 end nil]\n"
+    "    (if (and (< i (count more)) (keyword? (nth more i)))\n"
+    "      (recur (+ i 2) (if (= :while (nth more i)) (+ i 2) end))\n"
+    "      (if (and end (> end 2)) end nil))))\n"
+    "(defn clove/mods-expand [mods inner]\n"
+    "  (if (empty? mods)\n"
+    "    inner\n"
+    "    (let [k (nth mods 0) v (nth mods 1) r (clove/mods-expand (drop 2 mods) inner)]\n"
+    "      (cond (= k :let)  `(let ~v ~r)\n"
+    "            (= k :when) `(if ~v ~r (list))\n"
+    "            :else       `(if ~v ~r :clove/stop)))))\n"
     "(defmacro doseq [bindings & body]\n"
     "  (if (empty? bindings)\n"
     "    `(do ~@body nil)\n"
     "    (let [k (nth bindings 0) v (nth bindings 1) more (vec (drop 2 bindings))\n"
-    "          [v more] (if (= (first more) :while)\n"
+    "          [v more] (if (and (= (first more) :while) (not (clove/late-while more)))\n"
     "                     [`(take-while (fn [~k] ~(second more)) ~v) (vec (drop 2 more))]\n"
     "                     [v more])]\n"
     "      (cond\n"
     "        (= k :when) `(if ~v (doseq ~more ~@body) nil)\n"
     "        (= k :let)  `(let ~v (doseq ~more ~@body))\n"
+    "        (clove/late-while more)\n"
+    "        (let [n (clove/late-while more)]\n"
+    "          `(loop [s# (seq ~v)]\n"
+    "             (when s#\n"
+    "               (when-not (identical? :clove/stop\n"
+    "                           (let [~k (first s#)]\n"
+    "                             ~(clove/mods-expand (take n more) `(doseq ~(vec (drop n more)) ~@body))))\n"
+    "                 (recur (next s#))))))\n"
     "        :else `(loop [s# (seq ~v)]\n"
     "                 (when s#\n"
     "                   (let [~k (first s#)] (doseq ~more ~@body))\n"
@@ -16601,12 +16735,17 @@ static const char *PRELUDE =
     "    `(list ~body)\n"
     "    (let [k (nth bindings 0) v (nth bindings 1) more (vec (drop 2 bindings))\n"
     /* [x xs :while p ...] — truncate THIS binding's seq: p sees x (+ outers) */
-    "          [v more] (if (= (first more) :while)\n"
+    "          [v more] (if (and (= (first more) :while) (not (clove/late-while more)))\n"
     "                     [`(take-while (fn [~k] ~(second more)) ~v) (vec (drop 2 more))]\n"
     "                     [v more])]\n"
     "      (cond\n"
     "        (= k :when) `(if ~v (for ~more ~body) (list))\n"
     "        (= k :let)  `(let ~v (for ~more ~body))\n"
+    "        (clove/late-while more)\n"
+    "        (let [n (clove/late-while more)]\n"
+    "          `(mapcat identity\n"
+    "             (take-while (fn [s#] (not (identical? :clove/stop s#)))\n"
+    "               (map (fn [~k] ~(clove/mods-expand (take n more) `(for ~(vec (drop n more)) ~body))) ~v))))\n"
     /* innermost simple binding: (mapcat (fn [k] (list body)) v) == (map ..) but
        without the per-element concat lazy-thunk churn */
     "        (empty? more) `(map (fn [~k] ~body) ~v)\n"
@@ -16903,8 +17042,8 @@ static const char *PRELUDE =
     "              (group-by first ms))\n"
     "       ~tkw)))\n"
     /* PersistentQueue: a vector tagged {:clove/queue true} — conj at the
-     * back (meta survives), peek/pop at the FRONT (true FIFO; pop is
-     * O(n), fine at puzzle scale). */
+     * back (meta survives), peek/pop at the FRONT (true FIFO; pop is a
+     * subvec, and conj onto that slice is O(1)). */
     "(def clojure.lang.PersistentQueue/EMPTY (with-meta [] {:clove/queue true}))\n"
     "(defn clove/queue? [x] (and (vector? x) (get (meta x) :clove/queue)))\n"
     /* Java-interop shims: enough for the canonical md5 idiom and common
@@ -16913,6 +17052,7 @@ static const char *PRELUDE =
     "(defn MessageDigest/getInstance [algo]\n"
     "  (if (= (str/upper-case algo) \"MD5\") :md5\n"
     "      (throw (ex-info (str \"MessageDigest: only MD5 (got \" algo \")\") {}))))\n"
+    "(def java.security.MessageDigest/getInstance MessageDigest/getInstance)\n"
     "(defn .indexOf [coll x]\n"
     "  (if (string? coll)\n"
     "    (or (str/index-of coll x) -1)\n"
@@ -17069,10 +17209,11 @@ static const char *PRELUDE =
     /* BigInteger / BigInt / Numbers: clove integers are all int64, so collapse
        the bignum machinery (used by tools.reader's match-int) to plain ints. */
     /* two Java ctors: (String val, int radix) parses; (int signum, byte[] mag)
-       is the MD5 idiom — pass the magnitude through for %0..x formatting. */
+       is the MD5 idiom. */
     "(defn BigInteger.\n"
     "  ([s] (parse-long (str s)))\n"
-    "  ([a b] (if (string? a) (Integer/parseInt a (int b)) b)))\n"
+    "  ([a b] (if (string? a) (Integer/parseInt a (int b))\n"
+    "           (* a (reduce (fn [n x] (+ (* n 256) (bit-and x 255))) 0N b)))))\n"
     "(defn .bitLength [n] 1)\n"          /* always < 64 -> the long path */
     "(defn .negate [n] (- n))\n"
     "(def BigInt/fromBigInteger identity)\n"
@@ -17090,7 +17231,7 @@ static const char *PRELUDE =
     "(defn .contains [s x]\n"
     "  (cond (string? s) (str/includes? s (str x))\n"
     "        (or (set? s) (map? s)) (contains? s x)\n"
-    "        (= :atom (type s)) (contains? (deref s) x)\n"  /* HashSet./HashMap. shims */
+    "        (= :atom (type s)) (recur (deref s) x)\n"  /* HashSet./HashMap. shims */
     "        :else (boolean (some (fn [e] (= e x)) s))))\n"
     "(defn .trim [s] (str/trim (str s)))\n"
     "(defn array-map [& kvs] (apply hash-map kvs))\n"
@@ -17645,6 +17786,11 @@ static const char *PRELUDE =
     "    (let [s (str spec) short (last (str/split s #\"\\.\"))]\n"
     "      (eval (list 'def (symbol short) (or (clove/class->kind short)\n"
     "                                          (clove/resolve-maybe s) (keyword s))))))))\n"
+    "(def clove/jvm-bundled-ns\n"
+    "  (set (map (fn [n] (str \"clojure.\" n))\n"
+    "            '(core.protocols core.reducers core.server core.specs.alpha inspector instant java.browse\n"
+    "              java.browse.ui java.javadoc java.process main parallel reflect repl repl.deps spec.alpha\n"
+    "              spec.gen.alpha template test.junit test.tap tools.deps.interop uuid xml))))\n"
     "(defn clove/require-one [spec]\n"
     "  (when spec\n"   /* a #?(:cljs ..)-only spec reads as nil under clove */
     "  (let [nsname (if (vector? spec) (first spec) spec)]\n"
@@ -17662,14 +17808,15 @@ static const char *PRELUDE =
     "              (let [old (clove/in-ns* (str nsname))]\n"
     "                (try (load-file hit)\n"
     "                     (finally (clove/in-ns* old)))))\n"
-    /* no file found: warn (not throw) — clojure.core & already-interned
-       namespaces are native, so only flag genuinely-unknown names */
+    /* no file found: fine when it is native (clojure.core, an interned ns) */
     "          (when (and (not= (str nsname) \"clojure.core\")\n"
     "                     (empty? (clove/ns-publics* (str nsname))))\n"
-    "            (binding [*out* *err*]\n"
-    "              (println (str \"WARNING: could not locate namespace \" nsname\n"
-    "                            \" on the load path (searched \"\n"
-    "                            (str/join \" \" *load-path*) \")\")))))))\n"
+    "            (let [msg (str \"could not locate namespace \" nsname \" on the load path (searched \"\n"
+    "                           (str/join \" \" *load-path*) \")\")]\n"
+    /* namespaces every JVM Clojure has: their fns may be natives here, so warn */
+    "              (if (contains? clove/jvm-bundled-ns (str nsname))\n"
+    "                (binding [*out* *err*] (println (str \"WARNING: \" msg)))\n"
+    "                (throw (clove/ex-typed* :FileNotFoundException (ex-info msg {})))))))))\n"
     "    (when-let [refers (and (vector? spec) (clove/spec-opt spec :refer))]\n"
     "      (let [cur (clove/current-ns*)]\n"
     "        (doseq [r (if (= refers :all) (map symbol (clove/ns-publics* (str nsname))) refers)]\n"
@@ -18076,6 +18223,7 @@ CloveEnv *clove_new_env(void) {
     clove_define_native(e, "ffi-load*", prim_ffi_load);
     clove_define_native(e, "hash-map",  prim_hash_map);
     clove_define_native(e, "get",       prim_get);
+    clove_define_native(e, "get-in",    prim_get_in);
     clove_define_native(e, "assoc",     prim_assoc);
     clove_define_native(e, "dissoc",    prim_dissoc);
     clove_define_native(e, "keys",      prim_keys);
@@ -18190,6 +18338,7 @@ CloveEnv *clove_new_env(void) {
     clove_define_native(e, "rsubseq",       prim_rsubseq);
     clove_define_native(e, "rseq",          prim_rseq);
     clove_define_native(e, "subvec",        prim_subvec);
+    clove_define_native(e, "clove/vec-push-front*", prim_vec_push_front);
     clove_define_native(e, "vec",     prim_vec);
     clove_define_native(e, "transient",   prim_transient);
     clove_define_native(e, "clove/editable?", prim_editable_p);
@@ -18908,7 +19057,7 @@ CloveEnv *clove_new_env(void) {
         "  ([to] to)\n"
         "  ([to from] (clove/into-impl to from))\n"
         "  ([to xform from]\n"
-        "   (if (clove/editable? to)\n"
+        "   (if (and (clove/editable? to) (not (clove/queue? to)))\n"
         "     (let [mt (meta to)\n"
         "           rf (fn ([t] (let [r (persistent! t)] (if mt (with-meta r mt) r))) ([t x] (conj! t x)))]\n"
         "       (transduce xform rf (transient to) from))\n"
@@ -18949,7 +19098,7 @@ CloveEnv *clove_new_env(void) {
         "  (cond\n"
         "    (clove/dt-method 'pop c) ((clove/dt-method 'pop c) c)\n"
         "    (map? c) (dissoc c (first (peek c)))\n"
-        "    (clove/queue? c) (with-meta (vec (rest c)) {:clove/queue true})\n"
+        "    (clove/queue? c) (if (seq c) (with-meta (subvec c 1) (meta c)) c)\n"
         "    :else (clove/pop-impl c)))\n");
     /* Tier 3: multimethods, minimal protocols, records — pure prelude. */
     clove_eval_string(e,
@@ -20122,7 +20271,7 @@ CloveEnv *clove_new_env(void) {
         "(defn char-array ([n-or-coll] (clove/prim-array :char (if (string? n-or-coll) (seq n-or-coll) n-or-coll)))\n"
         "  ([n init] (object-array (if (number? init) (repeat n (char 0)) (take n (concat (map char init) (repeat (char 0))))))))\n"
         "(defn boolean-array ([n-or-coll] (clove/prim-array :bool n-or-coll)))\n"
-        "(defn aclone [a] (if (= :transient (type a)) (object-array (vec a)) (let [v (vec a)] (if (every? double? v) (double-array v) (long-array v)))))\n"
+        "(defn aclone [a] (if (= :transient-vector (type a)) (object-array (vec a)) (let [v (vec a)] (if (every? double? v) (double-array v) (long-array v)))))\n"
         ";; exceptions\n"
         "(defn clove/ex-class-sym [e]\n"
         "  (let [c (or (clove/ex-class* e) :Throwable)\n"
@@ -20199,7 +20348,9 @@ CloveEnv *clove_new_env(void) {
         "  (dotimes [i (- end from)] (aset buf (+ off i) (.charAt s (+ from i))))\n"
         "  nil)\n"
         "(defn .getBytes ([s] (byte-array (clove/str-bytes* (str s)))) ([s _enc] (.getBytes s)))\n"
-        "(defn .digest [algo s] (clove/md5* (if (bytes? s) (clove/bytes->str* s) s)))\n"
+        "(defn .digest [_ s]\n"
+        "  (let [h (clove/md5* (if (bytes? s) (clove/bytes->str* s) s))]\n"
+        "    (byte-array (map (fn [i] (unchecked-byte (Integer/parseInt (subs h i (+ i 2)) 16))) (range 0 32 2)))))\n"
         "(defn Character/isLetter [c] (let [s (str c)] (not= (str/upper-case s) (str/lower-case s))))\n"
         "(defn Character/isAlphabetic [c] (Character/isLetter (if (int? c) (char c) c)))\n"
         "(defn Character/isUpperCase [c] (let [s (str c)] (and (= s (str/upper-case s)) (not= s (str/lower-case s)))))\n"
@@ -20250,11 +20401,11 @@ CloveEnv *clove_new_env(void) {
         ";; cursors): a java.util collection takes the new path, anything else the old\n"
         "(let [prev .add]\n"
         "  (defn .add\n"
-        "    ([c x] (if (clove/jcoll? c) (do (swap! c conj x) true) (prev c x)))\n"
+        "    ([c x] (if (clove/jcoll? c) (let [n (count @c)] (swap! c conj x) (or (vector? @c) (< n (count @c)))) (prev c x)))\n"
         "    ([c i x] (if (clove/jcoll? c)\n"
         "               (do (swap! c (fn [v] (vec (concat (take i v) [x] (drop i v))))) nil)\n"
         "               (prev c i x)))))\n"
-        "(defn .addAll [c xs] (swap! c into (seq xs)) true)\n"
+        "(defn .addAll [c xs] (let [n (count @c)] (swap! c into (seq xs)) (< n (count @c))))\n"
         "(defn .size [c] (count (clove/jv c)))\n"
         "(let [prev .get]\n"
         "  (defn .get\n"
@@ -20294,20 +20445,88 @@ CloveEnv *clove_new_env(void) {
         "(defn .getKey [e] (key e)) (defn .getValue [e] (val e))\n"
         "(defn .stream [c] (seq (clove/jv c)))\n"
         ";; ArrayDeque / stack / queue methods (a persistent stack keeps .peek/.pop)\n"
-        "(defn .push [c x] (swap! c #(vec (cons x %))) nil)\n"
+        "(defn .push [c x] (swap! c clove/vec-push-front* x) nil)\n"
         "(defn .addFirst [c x] (.push c x)) (defn .offerFirst [c x] (.push c x) true)\n"
         "(defn .addLast [c x] (swap! c conj x) nil) (defn .offer [c x] (swap! c conj x) true) (defn .offerLast [c x] (.offer c x))\n"
         "(defn .peek [c] (if (clove/jcoll? c) (first @c) (peek c)))\n"
         "(defn .peekFirst [c] (first @c)) (defn .peekLast [c] (peek @c))\n"
         "(defn .element [c] (if (seq @c) (first @c) (throw (clove/ex-typed* :NoSuchElementException (ex-info nil {})))))\n"
-        "(defn .poll [c] (let [x (first @c)] (when (seq @c) (swap! c #(vec (rest %)))) x))\n"
+        "(defn .poll [c]\n"
+        "  (let [v @c x (first v)]\n"
+        "    (when (seq v) (reset! c (cond (vector? v) (subvec v 1) (set? v) (disj v x) :else (dissoc v (key x)))))\n"
+        "    x))\n"
         "(defn .pollFirst [c] (.poll c))\n"
-        "(defn .pollLast [c] (let [x (peek @c)] (when (seq @c) (swap! c pop)) x))\n"
+        "(defn .pollLast [c] (let [v @c]\n"
+        "    (if (vector? v) (let [x (peek v)] (when (seq v) (reset! c (pop v))) x)\n"
+        "      (let [x (first (rseq v))] (when (seq v) (reset! c (if (set? v) (disj v x) (dissoc v (key x)))) x)))))\n"
         "(defn .pop [c] (if (clove/jcoll? c)\n"
         "                 (if (seq @c) (.poll c) (throw (clove/ex-typed* :NoSuchElementException (ex-info nil {}))))\n"
         "                 (pop c)))\n"
         "(defn .removeFirst [c] (.pop c)) (defn .removeLast [c] (if (seq @c) (.pollLast c) (throw (clove/ex-typed* :NoSuchElementException (ex-info nil {})))))\n"
         "(defn .getFirst [c] (first @c)) (defn .getLast [c] (peek @c))\n"
+        ";; TreeMap / TreeSet neighbours\n"
+        "(doseq [[suffix nav] {\"floor\" (fn [c k] (first (rsubseq c <= k))) \"lower\" (fn [c k] (first (rsubseq c < k)))\n"
+        "                      \"ceiling\" (fn [c k] (first (subseq c >= k))) \"higher\" (fn [c k] (first (subseq c > k)))}]\n"
+        "  (eval (list 'def (symbol (str \".\" suffix)) (fn [c k] (nav @c k))))\n"
+        "  (eval (list 'def (symbol (str \".\" suffix \"Entry\")) (fn [c k] (nav @c k))))\n"
+        "  (eval (list 'def (symbol (str \".\" suffix \"Key\")) (fn [c k] (some-> (nav @c k) key)))))\n"
+        "(defn .firstKey [c] (key (first @c))) (defn .lastKey [c] (key (first (rseq @c))))\n"
+        "(defn .firstEntry [c] (first @c)) (defn .lastEntry [c] (first (rseq @c)))\n"
+        "(defn .pollFirstEntry [c] (.poll c)) (defn .pollLastEntry [c] (.pollLast c))\n"
+        "(let [prev .first] (defn .first [c] (if (clove/jcoll? c) (first @c) (prev c))))\n"
+        "(defn .last [c] (first (rseq @c)))\n"
+        ";; PriorityQueue: a sorted set of [element insertion-number]\n"
+        "(defn clove/pq-cmp [c]\n"
+        "  (let [c (if (fn? c) c (fn [a b] (.compare c a b)))\n"
+        "        three (fn [a b] (let [r (c a b)] (cond (number? r) r r -1 (c b a) 1 :else 0)))]\n"
+        "    (sorted-set-by (fn [[a i] [b j]] (let [r (three a b)] (if (zero? r) (compare i j) r))))))\n"
+        "(defn clove/pq [init xs]\n"
+        "  (let [q {:clove/type :PriorityQueue :v (atom init) :n (atom 0)}]\n"
+        "    (doseq [x xs] (.add q x))\n"
+        "    q))\n"
+        "(defn PriorityQueue.\n"
+        "  ([] (clove/pq (sorted-set) nil))\n"
+        "  ([x] (cond (number? x) (PriorityQueue.)\n"
+        "             (or (fn? x) (and (map? x) (:clove/impls x))) (clove/pq (clove/pq-cmp x) nil)\n"
+        "             :else (clove/pq (sorted-set) (seq x))))\n"
+        "  ([_ c] (if (nil? c) (PriorityQueue.) (clove/pq (clove/pq-cmp c) nil))))\n"
+        "(def java.util.PriorityQueue. PriorityQueue.)\n"
+        "(let [add (fn [q x] (swap! (:v q) conj [x (swap! (:n q) inc)]) true)\n"
+        "      head (fn [q] (first (first @(:v q))))\n"
+        "      poll (fn [q] (let [e (first @(:v q))] (when e (swap! (:v q) disj e)) (first e)))\n"
+        "      must (fn [f] (fn [q] (if (seq @(:v q)) (f q) (throw (clove/ex-typed* :NoSuchElementException (ex-info nil {}))))))\n"
+        "      xs (fn [q] (seq (map first @(:v q))))]\n"
+        "  (doseq [[m f] {'add add 'offer add 'peek head 'poll poll 'remove (must poll) 'element (must head)\n"
+        "                 'size (fn [q] (count @(:v q))) 'count (fn [q] (count @(:v q)))\n"
+        "                 'isEmpty (fn [q] (empty? @(:v q))) 'clear (fn [q] (swap! (:v q) empty) nil)\n"
+        "                 'contains (fn [q x] (boolean (some (fn [y] (= x y)) (xs q))))\n"
+        "                 'addAll (fn [q ys] (doseq [y ys] (add q y)) (boolean (seq ys))) 'seq xs\n"
+        "                 'toString (fn [q] (str (vec (xs q))))}]\n"
+        "    (clove/reg-method! m :PriorityQueue f)))\n"
+        ";; java.util.Arrays\n"
+        "(defn clove/fill! [a from to x] (loop [i from] (when (< i to) (aset a i x) (recur (inc i)))))\n"
+        "(defn java.util.Arrays/fill ([a x] (clove/fill! a 0 (alength a) x)) ([a from to x] (clove/fill! a from to x)))\n"
+        "(defn clove/sort! [a from to cmp]\n"
+        "  (loop [i from s (seq (sort cmp (subvec (vec a) from to)))]\n"
+        "    (when s (aset a i (first s)) (recur (inc i) (next s)))))\n"
+        "(defn java.util.Arrays/sort\n"
+        "  ([a] (clove/sort! a 0 (alength a) compare))\n"
+        "  ([a cmp] (clove/sort! a 0 (alength a) cmp))\n"
+        "  ([a from to] (clove/sort! a from to compare)))\n"
+        "(def Arrays/fill java.util.Arrays/fill) (def Arrays/sort java.util.Arrays/sort)\n"
+        ";; BigInteger number theory\n"
+        "(defn .modInverse [a m]\n"
+        "  (loop [r0 (bigint m) r1 (bigint (mod a m)) t0 0N t1 1N]\n"
+        "    (if (zero? r1)\n"
+        "      (if (= 1 r0) (bigint (mod t0 m)) (throw (ArithmeticException. \"BigInteger not invertible.\")))\n"
+        "      (let [q (quot r0 r1)] (recur r1 (- r0 (* q r1)) t1 (- t0 (* q t1)))))))\n"
+        "(defn .modPow [b e m]\n"
+        "  (if (neg? e)\n"
+        "    (.modPow (.modInverse b m) (- e) m)\n"
+        "    (loop [b (mod (bigint b) m) e (bigint e) r (mod 1N m)]\n"
+        "      (if (zero? e) (bigint r)\n"
+        "        (recur (mod (* b b) m) (quot e 2) (if (odd? e) (mod (* r b) m) r))))))\n"
+        "(defn .reverse [sb] (swap! (:v sb) str/reverse) sb)\n"
         ";; java.io.File: {:clove/type :File :path p}; str gives the path, and every\n"
         ";; path-taking native accepts it\n"
         "(defn clove/->file [p] {:clove/type :File :path (str p)})\n"

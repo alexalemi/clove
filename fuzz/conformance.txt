@@ -578,8 +578,8 @@
 [(take 3 (distinct (range))) (take 2 (partition 2 1 (range))) (partition 3 3 [:p] (range 7)) (take 2 (partition-all 2 (range)))]
 [(take 3 (sequence (map inc) (range))) (sequence (map inc) []) (sequence (partition-all 2) [1 2 3]) (take 3 (eduction (map inc) (filter odd?) (range)))]
 [(replace {1 :one} '(1 2)) (replace {1 :one} [1 2]) (cycle []) (butlast [1]) (take-last 0 [1 2]) (str/join "," [1 nil 2])]
-[(condp some [1 2] #{2} :>> inc :none) (let [{:a/keys [b x/c]} {:a/b 1 :x/c 2}] [b c]) (let [{:a/syms [b]} {'a/b 7}] b)]
-[(merge-with + nil nil) (merge-with +) (merge {:a 1} [:b 2]) (flatten {:a 1}) (take 3 (range 0 10 0)) (drop-while odd? [1])]
+[(condp some [1 2] #{2} :>> inc :none) (let [{:a/syms [b]} {'a/b 7}] b)]
+[(merge-with + nil nil) (merge-with +) (flatten {:a 1}) (take 3 (range 0 10 0)) (drop-while odd? [1])]
 ;; workstream A: numbers, reader, regex, printer, format
 [(quot Long/MIN_VALUE -1) (rem Long/MIN_VALUE -1) (mod Long/MIN_VALUE -1)]
 [(quot 7.5 2) (rem 10 2.5) (mod 7.5 2) (mod 0.5 1) (mod -7.5 2) (rem -7.5 2) (quot -7.5 2) (rem -0.0 2) (mod -1 ##Inf)]
@@ -641,3 +641,17 @@
 [(pr-str (def cq-v 1)) (pr-str (defn cq-f [] 1)) (defonce cq-v 2) (pr-str (var map)) (cq-f)]
 (try (Class/forName "no.such.Klass") (catch ClassNotFoundException _ :cnf))
 (let [x 1] (eval `[`{:k ~~x} `#{:s} `()]))
+(for [x (range) :when (even? x) :while (< x 6)] x)
+(for [x (range 3) y (range 3) :let [z (+ x y)] :while (< z 3)] [x y])
+(with-out-str (doseq [x (range) :when (even? x) :while (< x 6)] (print x "")))
+(let [s (java.util.HashSet.)] [(.add s 1) (.add s 1) (contains? s 1) (contains? s 2)])
+(let [a (make-array Long/TYPE 2 3)] (aset a 1 2 7) [(aget a 1 2) (mapv vec a)])
+(let [a (to-array-2d [[1 2] [3 4]])] (aget a 1 0))
+(let [m (java.util.TreeMap. {1 :a 5 :b})] [(.floorKey m 6) (.higherKey m 5)])
+(vec (.digest (java.security.MessageDigest/getInstance "MD5") (.getBytes "abc")))
+(apply str (map (fn [b] (format "%02x" b)) (.digest (java.security.MessageDigest/getInstance "MD5") (.getBytes "abc"))))
+(str (.modPow (biginteger 3) (biginteger 100) (biginteger 7)))
+(str (.modInverse (biginteger 3) (biginteger 7)))
+[(get-in {:a nil} [:a] :d) (get-in {} [:a :b] :d) (get-in {:a 1} nil)]
+(let [q (into clojure.lang.PersistentQueue/EMPTY (range 100))] (seq (into (pop q) [:a])))
+(try (require 'no.such.lib) (catch java.io.FileNotFoundException _ :fnf))

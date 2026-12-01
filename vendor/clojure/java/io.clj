@@ -12,10 +12,12 @@
   "A line-reader over reader-ish things (StringReader., another reader, a
    StringBuilder); paths and Files stay path strings for slurp compatibility."
   [x & _]
+  (if (= :transient-vector (type x))           ; a char array
+    (java.io.BufferedReader. (java.io.StringReader. (String. x)))
   (if (and (map? x) (contains? #{:java.io.Reader :java.io.PushbackReader :LineReader :StringBuilder :clove/Stdin}
                                (:clove/type x)))
     (java.io.BufferedReader. x)
-    (str x)))
+    (str x))))
 (defn writer
   "A StringWriter/StringBuilder passes through (its .write/.append/.toString
    accumulate); anything else is a path string for spit."

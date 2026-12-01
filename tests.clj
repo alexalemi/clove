@@ -4814,5 +4814,88 @@
   (assert= "{}" (pr-str (empty p)))
   (assert= [:y 1] (peek (into (pmq/priority-map) [[:x 2] [:y 1]]))))
 
+;; queues, deques and slices: FIFO order, and linear-time (a pop used to copy)
+(let [q (into clojure.lang.PersistentQueue/EMPTY (range 1000))]
+  (assert= (concat (range 500 1000) (range 1000 1500))
+           (seq (reduce (fn [q i] (conj (pop q) i)) (into (nth (iterate pop q) 500) (range 1000 1500)) [])))
+  (assert= (concat (range 1 1000) [:a :b]) (seq (into (pop q) [:a :b])))
+  (assert= [1 nil] [(peek (into (pop q) (map inc) [5])) (peek (pop (conj clojure.lang.PersistentQueue/EMPTY 1)))])
+  (assert= nil (seq (pop clojure.lang.PersistentQueue/EMPTY))))
+(when-not (clove/env* "CLOVE_GC_STRESS")
+ (let [n 100000 t (System/nanoTime)]
+  (loop [q (into clojure.lang.PersistentQueue/EMPTY (range n))] (when (seq q) (recur (pop q))))
+  (loop [v (subvec (vec (range n)) 1) i 0] (when (< i 50000) (recur (conj (subvec v 1) i) (inc i))))
+  (loop [v (vec (range n))] (when (seq v) (recur (pop v))))
+  (let [d (java.util.ArrayDeque.)]
+    (dotimes [i 20000] (.push d i) (.add d i))
+    (dotimes [_ 20000] (.poll d) (.pollLast d))
+    (assert= 0 (.size d)))
+  (assert= true (< (- (System/nanoTime) t) 60000000000))))   ; quadratic takes minutes
+(assert= [[1 2 9] [1 2 3 4 5] [0 1 2 3]]
+         (let [v [1 2 3 4 5] s (subvec v 0 2)] [(conj s 9) v (clove/vec-push-front* [1 2 3] 0)]))
+(doseq [n [1 31 32 33 63 64 65 66 1056 1057 1088 1089 2000]]   ; pop across tail and root boundaries
+  (let [v (vec (range n)) p (nth (iterate pop v) (quot n 2))]
+    (assert= (range (- n (quot n 2))) p)
+    (assert= (concat p (range 70)) (reduce conj p (range 70)))
+    (assert= (concat p (range 70)) (into p (range 70)))
+    (assert= (range n) v)))
+(let [v (reduce clove/vec-push-front* [] (range 300))]   ; a GC inside push-front must not lose the backing tail
+  (assert= (range 299 -1 -1) v)
+  (assert= (concat (range 299 -1 -1) (range 40)) (reduce conj v (range 40))))
+(let [d (java.util.ArrayDeque.)]
+  (doseq [i (range 100)] (if (even? i) (.addFirst d i) (.addLast d i)))
+  (assert= [98 99 100] [(.peekFirst d) (.peekLast d) (.size d)])
+  (assert= [98 99 96 97] [(.pollFirst d) (.pollLast d) (.pop d) (.removeLast d)]))
+;; java.util sets and sorted collections
+(let [s (java.util.HashSet.)]
+  (assert= [true false 2] [(.add s 1) (.add s 1) (some #(when-not (.add s %) %) [2 3 2])])
+  (assert= [true false] [(contains? s 3) (contains? s 9)])
+  (assert= [true false] [(.addAll s [3 4]) (.addAll s [3 4])]))
+(assert= [true false] (let [l (java.util.ArrayList. [5 6])] [(.contains l 6) (.contains l 0)]))
+(let [m (java.util.TreeMap. {1 :a 5 :b 9 :c})]
+  (assert= [5 9 1 nil 1 9] [(.floorKey m 6) (.ceilingKey m 6) (.lowerKey m 5) (.higherKey m 9) (.firstKey m) (.lastKey m)])
+  (assert= [5 :b] (.floorEntry m 6)))
+(let [s (java.util.TreeSet. [3 1 2])]
+  (assert= [1 3 2 2 2] [(.pollFirst s) (.pollLast s) (.first s) (.last s) (.floor s 7)]))
+(let [q (java.util.PriorityQueue.)]
+  (doseq [x [3 1 2 1]] (.add q x))
+  (assert= [4 1 1 1 2 3 nil nil] [(.size q) (.peek q) (.poll q) (.poll q) (.poll q) (.poll q) (.poll q) (.peek q)]))
+(let [q (java.util.PriorityQueue. 11 (fn [a b] (> (first a) (first b))))]
+  (doseq [x [[1 :a] [3 :c] [2 :b]]] (.offer q x))
+  (assert= [[3 :c] [2 :b] [1 :a]] [(.remove q) (.poll q) (.poll q)]))
+;; arrays
+(let [a (make-array Long/TYPE 2 3)]
+  (aset a 1 2 7)
+  (assert= [2 7 [[0 0 0] [0 0 7]]] [(alength a) (aget a 1 2) (mapv vec a)]))
+(assert= [3 4] (let [a (to-array-2d [[1 2] [3 4]])] [(aget a 1 0) (aget a 1 1)]))
+(assert= [[1 2 3] [0 9 9]] (let [a (int-array [3 1 2]) b (long-array 3)]
+                             (java.util.Arrays/sort a) (java.util.Arrays/fill b 1 3 9) [(vec a) (vec b)]))
+;; for / doseq :while after other modifiers
+(assert= [0 2 4] (for [x (range) :when (even? x) :while (< x 6)] x))
+(assert= [[0 0] [0 1] [0 2] [1 0] [1 1] [2 0]] (for [x (range 3) y (range 3) :let [z (+ x y)] :while (< z 3)] [x y]))
+(assert= [0 1 2] (for [x (range) :while (< x 5) :let [y (* x x)] :while (< y 5)] x))
+(assert= "0 2 4 " (with-out-str (doseq [x (range) :when (even? x) :while (< x 6)] (print x ""))))
+;; digest bytes, BigInteger, format
+(let [d (.digest (java.security.MessageDigest/getInstance "MD5") (.getBytes "abc"))]
+  (assert= [true -112 16] [(bytes? d) (first d) (count d)])
+  (assert= "900150983cd24fb0d6963f7d28e17f72" (apply str (map #(format "%02x" %) d)))
+  (assert= "900150983cd24fb0d6963f7d28e17f72" (apply str (map #(format "%02x" (bit-and % 0xff)) d))))
+(assert= ["4" "5" "0"] [(str (.modPow (biginteger 3) (biginteger 100) (biginteger 7))) (str (.modInverse (biginteger 3) (biginteger 7)))
+                        (str (.modPow (biginteger 2) (biginteger 5) (biginteger 1)))])
+(assert= ["152d02c7e14af67fffff" "99999999999999999999999"]
+         [(format "%x" (biginteger 99999999999999999999999N)) (format "%d" (biginteger 99999999999999999999999N))])
+(assert= "cba" (str (.reverse (StringBuilder. "abc"))))
+(require '[clojure.java.io :as aoc-io])
+(assert= ["x" "y"] (with-open [r (aoc-io/reader (char-array "x\ny"))] (doall (line-seq r))))
+(assert= [[\a \b] [[1] nil]] [(vec (aclone (char-array "ab"))) (vec (aclone (object-array [[1] nil])))])
+(assert= :fnf (try (require '[no.such.lib :as nsl]) (catch java.io.FileNotFoundException _ :fnf)))
+;; get-in / comp / partial / juxt
+(assert= [nil :d nil {:a 1} 2 :d] [(get-in {:a nil} [:a] :d) (get-in {} [:a :b] :d) (get-in {:a nil} [:a :b])
+                                   (get-in {:a 1} nil) (get-in {:a [1 2]} '(:a 1)) (get-in {:a nil} [:a :b] :d)])
+(assert= [6 7 [1 3] 10 [[3 2] [1] [0]]]
+         [((comp inc inc +) 1 3) ((partial + 1 2) 4) ((juxt identity (partial + 2)) 1) ((partial + 1 2 3) 4)
+          [((juxt + *) 1 2) ((juxt +) 1) ((juxt +))]])
+(assert= {:a 1 :b 2} (merge {:a 1} [:b 2]))   ; JVM; babashka 1.13 throws
+
 (println (str "tests complete: " @clove-test-passed " passed, " @clove-test-failed " failed"))
 (when (pos? @clove-test-failed) (System/exit 1))

@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Added
+- `java.util.PriorityQueue`, `Arrays/sort`, `Arrays/fill`, TreeMap/TreeSet
+  neighbour methods (`.floorKey`, `.ceiling`, ...), `.modPow`, `.modInverse`,
+  `StringBuilder.reverse`, `clojure.java.io/reader` on a char array.
+- `format` `%x` and `%d` take a BigInt of any size.
 - `llms.txt`, a short guide for coding agents: the commands to use, how
   clove differs from JVM Clojure, what libraries load, and where the docs
   are. The docs site serves it at its root.
@@ -13,6 +17,14 @@
 - The docs site is published to GitHub Pages on every push to main.
 
 ### Changed
+- `require` of a namespace that is not on the load path throws
+  FileNotFoundException (it printed a warning and went on). Namespaces that
+  ship with Clojure itself, such as `clojure.repl`, still only warn.
+- `PersistentQueue`, `ArrayDeque` and `conj` onto a `subvec` no longer copy:
+  draining a 40k queue took 23 s and takes 0.06 s. Popping a vector is O(1)
+  at every size (every 32nd pop rebuilt it).
+- `get-in` is native; `comp`, `partial`, `juxt` and `str` of a long are
+  faster.
 - The esoteric-language interpreter example is now `examples/tape.clj`
   ("Tape Machine").
 - `subvec` is an O(1) slice sharing the vector's structure (it copied).
@@ -77,6 +89,15 @@
   (was 3,000) and 6,000 through `try` (was 670) on an 8 MB stack.
 
 ### Fixed
+- `for` and `doseq` accept `:while` after `:when` or `:let`.
+- `HashSet.add` returns false for an element already there; `.addAll`
+  reports a change; `contains?` works on java.util collections;
+  `ArrayList.contains` tests elements, not indices; `.poll` on a TreeSet
+  keeps it a set.
+- `aget` and `aset` take several indices (extra ones were ignored).
+- `aclone` of an object or char array.
+- `get-in` with a default returns a nil that is present.
+- `MessageDigest.digest` returns a byte array; it returned hex characters.
 - Syntax quote resolves symbols as the JVM reader does, in your code and in
   libraries: `` `map `` is `clojure.core/map`, `` `helper `` is
   `my.ns/helper`, `x#` is a fresh gensym per syntax quote, and nested

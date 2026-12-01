@@ -523,6 +523,11 @@ embeddability matter; use bb or the JVM where throughput does.
 - There is no separate `java.math.BigInteger`: `biginteger` returns a BigInt
   (same arithmetic as the JVM's, but it prints `3N` where Java prints `3`),
   and `numerator`/`denominator` of a ratio return longs when they fit
+- There is no byte type, so `(format "%02x" n)` of any integer from -128 to
+  -1 prints two digits, as Java does for a `byte` (Java prints sixteen for a
+  long)
+- `require` of a missing namespace that ships with JVM Clojure
+  (`clojure.repl`, `clojure.spec.alpha`, ...) warns instead of throwing
 - An integer literal with a leading zero is decimal: `017` reads as 17 and
   `08` as 8. Clojure reads `017` as octal 15 and rejects `08`
 - Float division by zero is `##Inf`/`##NaN` whatever the operand types, as in
