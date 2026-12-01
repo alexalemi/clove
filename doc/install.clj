@@ -17,7 +17,7 @@
 ;; Options go after `sh -s --`:
 ;;
 ;; ```sh
-;; curl -fsSL .../install.sh | sh -s -- --version v0.10.0   # a specific release
+;; curl -fsSL .../install.sh | sh -s -- --version v0.10.1   # a specific release
 ;; curl -fsSL .../install.sh | sh -s -- --version main     # the latest commit
 ;; curl -fsSL .../install.sh | sh -s -- --prefix /usr/local
 ;; curl -fsSL .../install.sh | sh -s -- --test             # run the test suite first

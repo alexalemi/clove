@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.10.1 — 2026-11-30
+
 ### Added
 - `clove update` installs the latest release over the running one, in the
   prefix it was installed to. It needs `cc` and `make`, as the installer does.
