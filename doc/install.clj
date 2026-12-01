@@ -50,6 +50,16 @@
 ;; `clove doctor` prints the load path and where it found the batteries. Run
 ;; it when a `require` can't find something.
 ;;
+;; ## Update
+;;
+;; ```sh
+;; clove update
+;; ```
+;;
+;; This runs the install script above for the prefix clove is installed in,
+;; and does nothing if you already have the latest release. On Windows,
+;; download the new release archive instead.
+;;
 ;; ## Platforms
 ;;
 ;; Linux is the reference platform. macOS (arm64 and x86_64) runs everything.

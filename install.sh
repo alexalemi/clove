@@ -26,6 +26,7 @@ REPO=alexalemi/clove
 PREFIX="${PREFIX:-$HOME/.local}"
 VERSION="${CLOVE_VERSION:-}"
 TEST="${CLOVE_TEST:-}"
+FROM=""   # set by `clove update`: the version now installed
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -33,6 +34,7 @@ while [ $# -gt 0 ]; do
         --prefix=*) PREFIX="${1#--prefix=}"; shift ;;
         --version) VERSION="$2"; shift 2 ;;
         --version=*) VERSION="${1#--version=}"; shift ;;
+        --update-from) FROM="$2"; shift 2 ;;
         --test)    TEST=1; shift ;;
         --no-test) TEST=0; shift ;;
         -h|--help) sed -n '2,23p' "$0" 2>/dev/null || echo "see https://github.com/$REPO"; exit 0 ;;
@@ -79,6 +81,12 @@ else
     if [ -z "$VERSION" ]; then
         VERSION="$(latest_tag)"
         [ -n "$VERSION" ] || die "could not look up the latest release tag; pass --version (e.g. --version main)"
+        # sort puts the older first, so an installed version ahead of the tag stays
+        if [ -n "$FROM" ] && [ "$(printf '%s\n' "$FROM" "${VERSION#v}" |
+                sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$FROM" ]; then
+            echo "clove $FROM is up to date (latest release: $VERSION)"
+            exit 0
+        fi
     fi
     case "$VERSION" in
         main|master) URL="https://github.com/$REPO/archive/refs/heads/$VERSION.tar.gz" ;;

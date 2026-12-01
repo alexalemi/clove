@@ -4215,6 +4215,39 @@
       (assert= 1 (:exit r))
       (assert= false (fs/exists? (str T "/my app.gen.c"))))
     (sh "rm" "-rf" T))
+  ;; clove update runs the fetched install.sh on the running binary's prefix
+  (let [T (str (fs/temp-dir) "/clove-update test")
+        exe (str T "/p/bin/clove")
+        curl (str T "/fake/curl")
+        update! (fn [body]
+                  (spit curl (str "#!/bin/sh\n" body))
+                  (sh "chmod" "+x" curl)
+                  (sh "env" (str "PATH=" T "/fake:" (System/getenv "PATH")) exe "update"))]
+    (sh "rm" "-rf" T)
+    (sh "mkdir" "-p" (str T "/p/bin") (str T "/p/share/clove") (str T "/fake"))
+    (sh "cp" (str (clove/exe-dir*) "/clove") exe)
+    (assert= 1 (:exit (update! "echo 'echo ran'\n")))      ; no share/clove: not an install
+    (spit (str T "/p/share/clove/clove.c") "")
+    (let [r (update! "echo 'printf \"%s\\n\" \"$@\"; exit 7'\n")]
+      (assert= 7 (:exit r))
+      (assert= ["--prefix" (str T "/p") "--update-from"] (vec (take 3 (str/split-lines (:out r))))))
+    (assert= 1 (:exit (update! "echo 'echo ran'; exit 22\n")))   ; failed download runs nothing
+    (assert= 1 (:exit (update! "exit 0\n")))
+    (sh "rm" "-rf" T))
+  ;; install.sh --update-from stops when the newest tag is not newer
+  (let [T (str (fs/temp-dir) "/clove-update-from")
+        run (fn [from]
+              (sh "env" "-u" "CLOVE_VERSION" (str "PATH=" T ":" (System/getenv "PATH"))
+                  "sh" (str T "/i") "--prefix" (str T "/p") "--update-from" from))]
+    (sh "mkdir" "-p" T)
+    (sh "cp" (str (clove/exe-dir*) "/install.sh") (str T "/i"))
+    ;; tags come from git; the API and the source download both fail
+    (spit (str T "/git") "#!/bin/sh\nprintf 'x refs/tags/v0.9.0\\nx refs/tags/v0.10.0\\n'\n")
+    (spit (str T "/curl") "#!/bin/sh\nexit 22\n")
+    (sh "chmod" "+x" (str T "/git") (str T "/curl"))
+    (assert= [0 0 1] (mapv #(:exit (run %)) ["0.10.0" "0.11.0" "0.9.0"]))
+    (assert= true (str/includes? (:out (run "0.10.0")) "up to date"))
+    (sh "rm" "-rf" T))
   (assert= "true\n" (:out (sh "env" "PATH=/clove-no-such-dir" (str (clove/exe-dir*) "/clove")
                                "-e" "(require 'fs) (println (fs/directory? \"/\"))"))))
 ;; ── workstream B: evaluator, special forms, prelude ──

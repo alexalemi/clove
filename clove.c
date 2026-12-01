@@ -23156,6 +23156,7 @@ static void usage(FILE *f) {
         "  vendor [src|deps.edn]      copy a library's .clj sources into ./vendor;\n"
         "                             no arg: resolve ./deps.edn's :deps transitively\n"
         "  doctor                     print resolved load path + batteries\n"
+        "  update                     install the latest release over this one\n"
         "  version                    print version\n"
         "  help                       this text\n",
         f);
@@ -23321,6 +23322,44 @@ static int run_doctor(CloveEnv *env) {
     return (docs && vend) ? 0 : 1;
 }
 
+/* `clove update` — run the current install.sh on the prefix this binary is
+ * installed under. exec replaces this process, so its exit status is ours. */
+static int run_update(void) {
+#ifdef _WIN32
+    fputs("clove update: not supported on Windows; download the latest release from\n"
+          "  https://github.com/alexalemi/clove/releases\n", stderr);
+    return 1;
+#else
+    char exe[4096], src[4096 + 32];
+    size_t n = exe_path(exe, sizeof exe) ? strlen(exe) : 0, tail = strlen("/bin/clove");
+    bool installed = n > tail && !strcmp(exe + n - tail, "/bin/clove");
+    if (installed) {
+        exe[n - tail] = '\0';
+        snprintf(src, sizeof src, "%s/share/clove/clove.c", exe);
+        installed = access(src, R_OK) == 0;
+    }
+    if (!installed) {
+        fputs("clove update: this clove was not set up by install.sh or make install.\n"
+              "  In a source checkout, use: git pull && make\n", stderr);
+        return 1;
+    }
+    /* The script is fetched whole before any of it runs: piping into sh would
+     * exit 0 when the download fails. $0 must not name a file, or install.sh
+     * could take the current directory for a checkout. */
+    static const char script[] =
+        "u=https://raw.githubusercontent.com/alexalemi/clove/main/install.sh\n"
+        "if command -v curl >/dev/null 2>&1; then s=$(curl -fsSL \"$u\")\n"
+        "elif command -v wget >/dev/null 2>&1; then s=$(wget -qO- \"$u\")\n"
+        "else echo 'clove update: need curl or wget' >&2; exit 1; fi\n"
+        "if [ $? -ne 0 ] || [ -z \"$s\" ]; then echo \"clove update: could not download $u\" >&2; exit 1; fi\n"
+        "exec sh -c \"$s\" '' --prefix \"$1\" --update-from \"$2\"\n";
+    clove_child_limits();
+    execlp("sh", "sh", "-c", script, "clove-update", exe, CLOVE_VERSION, (char *)NULL);
+    perror("clove update: sh");
+    return 1;
+#endif
+}
+
 int main(int argc, char **argv) {
     /* Deep lazy chains recurse eval on the C stack; give it room. The
      * kernel grows the main stack on demand up to the soft limit, and
@@ -23366,6 +23405,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(cmd, "doctor") || !strcmp(cmd, "--doctor")) return run_doctor(env);
+    if (!strcmp(cmd, "update")) {
+        if (argc > 2) { fputs("usage: clove update\n", stderr); return 1; }
+        return run_update();
+    }
     if (!strcmp(cmd, "watch") || !strcmp(cmd, "--watch")) return run_watch(argc, argv);
     if (!strcmp(cmd, "repl")) {
         set_args(env, argc, argv, 2);

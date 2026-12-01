@@ -26,6 +26,7 @@ embedding a scripting language in C, and small standalone binaries.
   need `(require '[judge :refer [test]])` to also run as plain scripts.
 - `clove lint file.clj` checks that a file reads, without running it.
 - `clove doctor` shows the load path and which libraries it can find.
+- `clove update` installs the latest release over the installed one.
 - `(doc f)`, `(source f)`, `(dir ns)` and `(apropos "str")` work in scripts
   and at the REPL, and are the fastest way to check a function exists here.
 - `clove.edn` (bb.edn-style `:paths` and `:tasks`) is read from the current

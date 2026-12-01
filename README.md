@@ -50,6 +50,8 @@ curl -fsSL https://raw.githubusercontent.com/alexalemi/clove/main/install.sh | s
 # options: sh -s -- --version v0.10.0 --prefix /usr/local --test
 ```
 
+`clove update` moves an installed clove to the latest release.
+
 From a checkout:
 
 ```sh
@@ -133,6 +135,7 @@ clove doctor              # why isn't my require finding anything?
 clove test                # run every *_test.clj under . (exit 1 on failure)
 clove judge -a file.clj   # inline snapshot tests: fill in (test expr) results
 clove fmt [check] files   # format with cljfmt, if installed
+clove update              # build and install the latest release
 clove version
 ```
 

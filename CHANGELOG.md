@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+- `clove update` installs the latest release over the running one, in the
+  prefix it was installed to. It needs `cc` and `make`, as the installer does.
+
 ### Fixed
 - nREPL session ids are UUID-shaped, so Conjure connects: it parses the first
   eight characters as hex and errored on `clove-session-1`.
