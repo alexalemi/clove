@@ -2374,9 +2374,11 @@
 (let [reader (clove-a/go
                (let [fd (tcp/connect "127.0.0.1" 8092)]
                  (csp/send! fd (clove-n/bencode {"op" "eval" "id" "1" "code" "(+ 2 3)"}))
+                 (csp/send! fd (clove-n/bencode {"op" "clone" "id" "2"}))
                  (loop [b ""]
                    (let [m (csp/recv! fd)]
-                     (if (or (nil? m) (str/includes? (str b m) "done"))
+                     (if (or (nil? m) (and (str/includes? (str b m) "new-session")
+                                           (str/ends-with? (str b m) "4:doneee")))
                        (do (tcp/close fd) (str b m))
                        (recur (str b m)))))))
       ; timeout wins -> its closed chan delivers nil; the reader can only
@@ -2386,7 +2388,9 @@
                            (if (nil? v) ::nrepl-timeout v))))]
   (assert= false (= ::nrepl-timeout resp))                 ; reader stalled, not a protocol bug
   (assert= true (and (string? resp) (str/includes? resp "5:value1:5")))   ; value 5 came back
-  (assert= true (and (string? resp) (str/includes? resp "4:done"))))      ; status done
+  (assert= true (and (string? resp) (str/includes? resp "4:done")))       ; status done
+  ;; session ids are UUID-shaped: Conjure parses the first 8 chars as hex
+  (assert= true (and (string? resp) (some? (re-find #"new-session36:[0-9a-f]{8}-" resp)))))
 ) ; end when-coro
 
 ; ── AoC regressions ──
@@ -4145,7 +4149,8 @@
     (spit client (str "(defn conn [] (loop [i 0] (or (try (tcp/connect \"127.0.0.1\" 8095) (catch Exception e nil))"
                       "  (when (< i 100) (Thread/sleep 50) (recur (inc i))))))\n"
                       "(defn ask [msg] (when-let [fd (conn)] (tcp/send fd msg) (let [r (tcp/recv fd)] (tcp/close fd) r)))\n"
-                      "(defn new-session? [r] (clojure.string/includes? (str r) \"new-session\"))\n"
+                      ;; UUID-shaped: Conjure parses the first 8 chars as hex
+                      "(defn new-session? [r] (boolean (re-find #\"new-session36:[0-9a-f]{8}-\" (str r))))\n"
                       ;; the server must be up first, or the nil answers prove nothing
                       "(prn [(new-session? (ask \"d2:op5:clonee\"))\n"
                       "      (ask \"d18446744073709551615:abcd\") (ask \"d2:op4000000000:xyz\") (ask \"d2:op1x:y\")\n"

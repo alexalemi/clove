@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+- nREPL session ids are UUID-shaped, so Conjure connects: it parses the first
+  eight characters as hex and errored on `clove-session-1`.
+
 ## v0.10.0 — 2026-11-30
 
 ### Added

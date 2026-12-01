@@ -77,7 +77,7 @@
         sess (or (msg "session") "none")]
     (cond
       (= op "clone")    (reply conn {"id" id "session" sess
-                                     "new-session" (str (gensym "session-")) "status" ["done"]})
+                                     "new-session" (str (random-uuid)) "status" ["done"]})
       (= op "describe") (reply conn {"id" id "session" sess "status" ["done"]
                                      "ops" {"eval" {} "clone" {} "close" {}
                                             "describe" {} "load-file" {} "ls-sessions" {}}

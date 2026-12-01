@@ -23031,8 +23031,9 @@ static void nrepl_serve_client(int fd, CloveEnv *env) {
     while (nrepl_read(in, &m)) {
         const char *op = m.op ? m.op : "";
         if (!strcmp(op, "clone")) {
-            char sid[32];
-            snprintf(sid, sizeof sid, "clove-session-%d", ++session_counter);
+            char sid[64];
+            /* UUID-shaped: Conjure parses the first 8 chars as hex */
+            snprintf(sid, sizeof sid, "%08x-0000-4000-8000-000000000000", ++session_counter);
             resp_head(out, &m);
             bw_kv(out, "new-session", sid);
             bw_cstr(out, "status");
