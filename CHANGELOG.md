@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.10.0 — 2026-11-30
+
 ### Added
 - `java.util.PriorityQueue`, `Arrays/sort`, `Arrays/fill`, TreeMap/TreeSet
   neighbour methods (`.floorKey`, `.ceiling`, ...), `.modPow`, `.modInverse`,

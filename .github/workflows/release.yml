@@ -91,6 +91,8 @@ jobs:
 
   release:
     needs: [linux, macos, windows]
+    # macOS runners are not always available; ship the rest without them
+    if: ${{ always() && needs.linux.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
