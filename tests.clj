@@ -4327,7 +4327,8 @@
     (spit (str T "/p/share/clove/clove.c") "")
     (let [r (update! "echo 'printf \"%s\\n\" \"$@\"; exit 7'\n")]
       (assert= 7 (:exit r))
-      (assert= ["--prefix" (str T "/p") "--update-from"] (vec (take 3 (str/split-lines (:out r))))))
+      ;; clove resolves symlinks, and macOS's temp dir is behind one
+      (assert= ["--prefix" (str/trim (:out (sh "sh" "-c" "cd \"$1\" && pwd -P" "sh" (str T "/p")))) "--update-from"] (vec (take 3 (str/split-lines (:out r))))))
     (assert= 1 (:exit (update! "echo 'echo ran'; exit 22\n")))   ; failed download runs nothing
     (assert= 1 (:exit (update! "exit 0\n")))
     (sh "rm" "-rf" T))
