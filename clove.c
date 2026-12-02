@@ -170,7 +170,7 @@ static void clove_no_sigpipe(int fd) {
 #endif
 }
 
-#define CLOVE_VERSION "0.10.1"
+#define CLOVE_VERSION "0.11.0"
 #ifndef CLOVE_SHAREDIR
 #define CLOVE_SHAREDIR "/usr/local/share/clove"
 #endif

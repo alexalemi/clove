@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.11.0 — 2026-12-02
+
 ### Added
 - Notebooks run `judge` tests and show whether each passes, with the actual
   and expected values when it doesn't.
