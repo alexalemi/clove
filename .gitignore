@@ -11,3 +11,4 @@ brand/*.html
 .claude/
 _site/
 inbox/
+/tests/core

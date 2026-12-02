@@ -1,15 +1,21 @@
 # AGENTS.md
 
-clove is a Clojure interpreter in one embeddable C99 file, `clove.c`, plus
+clove is a Clojure interpreter in one embeddable C99 file, `clove.c`, with
+`os.h`, `compat.h` and `cli.h` beside it for the `clove` command, plus
 batteries written in clove (`*.clj` at the root) and vendored libraries
 (`vendor/`). Read [PLAN.md](PLAN.md) before non-trivial work: it holds the
 current status, the GC invariants, open threads, and testing conventions.
 
 ## Constraints
 
-- **`clove.c` stays a single file.** That is the product (embed with
-  `-DCLOVE_NO_MAIN`, `clove bundle` compiles it into standalone binaries).
-  Don't split it, and don't add dependencies beyond libc, `-lm`, `-ldl`.
+- **`clove.c` stands alone.** It is the one file people embed (with
+  `-DCLOVE_NO_MAIN`), so it must build and run Clojure without any other
+  file, and with no dependencies beyond libc and `-lm`. The rest goes in
+  files it includes: `os.h` (`CLOVE_OS`: sockets, processes, the shell, FFI;
+  needs `-ldl`), `compat.h` (`CLOVE_COMPAT`: `java.time`, `java.util`,
+  `java.io.File`, cl-format) and `cli.h` (the `clove` command). The core
+  prelude must not use names defined in those, and `os.h` and `compat.h`
+  must not use each other's. `make test-core` checks the core alone.
 - **Clojure semantics are the spec.** When behavior has a JVM answer, match
   it and check against babashka (`bb`), not intuition. Deliberate divergences
   are listed in README's "Known divergences"; add to that list rather than
@@ -22,7 +28,7 @@ current status, the GC invariants, open threads, and testing conventions.
 
 The header comment maps the file. Jump between sections with
 `grep -n '^/\* ───── ' clove.c` (major) and `grep -n '^/\* ── ' clove.c`
-(minor). The prelude (core fns/macros written in clove) is C string
+(minor); both work on `os.h` and `cli.h` too. The prelude (core fns/macros written in clove) is C string
 literals near the end; edit it as Clojure that has to stay valid C.
 
 ## Before touching allocation, the reader, or the evaluator
@@ -36,7 +42,7 @@ under `CLOVE_GC_STRESS=1`, and most reliably under ASan at `-O1`.
 
 | Change | Run |
 |---|---|
-| anything | `make test` (suite + conformance against the JVM golden, ~20s) |
+| anything | `make test` (suite + conformance against the JVM golden + the core alone, ~25s) |
 | allocation, GC, reader, evaluator, collections | `make test-full` (adds GC stress), then the ASan build below |
 | numbers, printing, exceptions | `make fuzz` (differential vs babashka) |
 | REPL line editor | `make test-pty` (needs python3 + pexpect) |

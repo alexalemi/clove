@@ -1,6 +1,7 @@
 # clove
 
-> clove is a Clojure interpreter in one C99 file. It runs `.clj` scripts with
+> clove is a Clojure interpreter in one C99 file (`clove.c`; the command adds
+> `os.h`, `compat.h` and `cli.h`). It runs `.clj` scripts with
 > about 8 ms of startup and no JVM, and it can be embedded in a C program or
 > bundled with a script into a single native binary. Clojure's semantics are
 > the spec: when clove and JVM Clojure disagree, that's a clove bug unless it

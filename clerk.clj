@@ -719,7 +719,7 @@ footer.clove a{color:inherit;text-decoration:none}
 ;; (~1000 frames) before a browser's ~1 MB engine stack overflows, which
 ;; would kill the instance instead of raising a catchable error.
 (def clerk/wasm-flags
-  (str "-O2 -DCLOVE_NO_MAIN -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=8388608"
+  (str "-O2 -DCLOVE_NO_MAIN -DCLOVE_OS -DCLOVE_COMPAT -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=8388608"
        " -sTOTAL_STACK=1572864 -sINITIAL_MEMORY=33554432 -sALLOW_MEMORY_GROWTH=1"
        " -sSINGLE_FILE=1 -sMODULARIZE=1 -sEXPORT_NAME=CloveWasm -sENVIRONMENT=web,node"
        " -sEXPORTED_FUNCTIONS=_clove_wasm_eval,_clove_wasm_last_error"
@@ -734,12 +734,12 @@ footer.clove a{color:inherit;text-decoration:none}
 
 (defn clerk/wasm-js
   "The interpreter as one JS file (wasm inlined), built with emcc on first
-  use and cached per clove.c + flags + compiler."
+  use and cached per clove.c + os.h + compat.h + flags + compiler."
   []
   (let [[dir src] (or (clerk/find-battery "clove.c")
                       (throw (ex-info "notebook -S: clove.c not found (looked in ., the binary's dir, and the share dir)" {})))
         emcc (or (clove/env* "CLOVE_EMCC") "emcc")
-        out (str (clove/user-tmp-dir*) "/clove-wasm-" (Math/abs (hash (str src clerk/wasm-flags emcc))) ".js")]
+        out (str (clove/user-tmp-dir*) "/clove-wasm-" (Math/abs (hash (str src (clove/slurp-maybe (str dir "/os.h")) (clove/slurp-maybe (str dir "/compat.h")) clerk/wasm-flags emcc))) ".js")]
     ;; test -O: the file gets inlined into pages, so never trust one this
     ;; user does not own
     (when-not (zero? (:exit (sh (str "test -O " out))))

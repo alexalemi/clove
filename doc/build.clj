@@ -438,7 +438,7 @@ pre.install{background:var(--surface);padding:.7rem .95rem;border-radius:8px;ove
        "<p style=\"font-size:1rem;color:var(--ink-soft)\">Written almost entirely by Claude, and not meant for critical work. "
        "<a href=\"how-clove-is-made.html\">How it's made</a>.</p>"
        "<p style=\"font-size:1rem;color:var(--ink-soft)\">Embed it with an "
-       "<code>#include</code>, or bundle a script into a 500 KB binary with no dependencies.</p></div></div>"))
+       "<code>#include</code>, or bundle a script into a 570 KB binary with no dependencies.</p></div></div>"))
 
 (defn layout [p body live?]
   (let [title (or (page-title body) (:nav p))]

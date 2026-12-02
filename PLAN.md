@@ -11,7 +11,7 @@ are in [CHANGELOG.md](CHANGELOG.md); the feature surface is in the README.
 
 ## Status (as of 2026-12-02, v0.11.0)
 
-~20,600 lines, zero warnings, ~2200 assertions in `tests.clj` + ~540-expression
+~19,700 lines in clove.c (~24,000 with os.h, compat.h, cli.h), zero warnings, ~2200 assertions in `tests.clj` + ~540-expression
 conformance corpus diffed against a JVM golden (`make conformance`), ASan/UBSan clean
 (ASan needs `ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0` —
 required by conservative stack scanning, same as Boehm GC). CI: Linux (+ASan at
@@ -53,7 +53,7 @@ purpose. %f of doubles goes through the BigDecimal path (shortest digits,
 HALF_UP) and `fmt_pad_num` applies flags/width. fuzz/gen_expr.py now emits
 long names (`long_name()`).
 
-Joy round (2026-10-21): the line editor (`/* ───── Line editor` in clove.c)
+Joy round (2026-10-21): the line editor (`/* ───── Line editor` in cli.h)
 is a whole-frame-redraw multi-line editor: `Ed` state, `ed_render` computes
 rows from term_width, `ed_key` decodes escapes (lone Esc = 25–40 ms quiet),
 vi normal mode in `ed_normal_cmd` (+ `.` via a key replay queue), arglist
@@ -89,6 +89,16 @@ runs found six more divergences (subvec bounds, Ratio.doubleValue rounding,
 empty-pattern replace, long range, abs of MIN_VALUE, 32-bit parseInt), all
 fixed. Before that: minijax bring-up (74/74) and BigDecimal as a C numeric
 type.
+
+Core split (2026-12-02): clove.c is the embeddable core. `os.h` has the
+sockets, processes, sh and FFI (natives and their clove source), `compat.h` the
+JVM host classes and MD5, `cli.h` everything from the script runner to main().
+The command defines `CLOVE_OS` and `CLOVE_COMPAT` itself; bundle.clj and the
+wasm flags in clerk.clj define them because they build with `CLOVE_NO_MAIN`.
+Both layers load after the core prelude and before `core_seal`. Still in
+clove.c: file IO, raw terminal input, `clove/poll-fds*` (the fiber scheduler
+uses it), the class keywords and `derive`s libraries extend protocols to,
+StringBuilder and the readers, numeric statics.
 
 ### GC invariants (read before touching allocation paths!)
 1. Only `cell_alloc`/`env_alloc` can trigger collection (`xmalloc` cannot).

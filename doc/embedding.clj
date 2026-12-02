@@ -47,7 +47,7 @@
 ;; ```
 ;;
 ;; ```sh
-;; $ cc -O2 -o shop shop.c -lm -ldl
+;; $ cc -O2 -o shop shop.c -lm
 ;; $ ./shop
 ;; discount: 10%
 ;; ```
@@ -71,6 +71,18 @@
 ;; function's name when the type is wrong. `clove_error(fmt, ...)` throws
 ;; from C, and scripts can catch it. `examples/host.c` in the repo shows
 ;; most of these.
+;;
+;; `clove.c` is the only file you need. The `clove` command adds two
+;; layers that an embedded clove leaves out. To have one, put its file beside
+;; `clove.c` and define its macro:
+;;
+;; | File | Macro | What scripts get |
+;; |---|---|---|
+;; | `os.h` | `CLOVE_OS` | `sh`, `clojure.java.shell`, sockets, the FFI; link with `-ldl` |
+;; | `compat.h` | `CLOVE_COMPAT` | `java.time`, `java.util`, `java.io.File`, MD5, `cl-format` |
+;;
+;; Without `os.h` a script can't run commands, open sockets or load C code.
+;; It can still read and write files.
 ;;
 ;; ## The rules
 ;;

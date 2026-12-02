@@ -308,7 +308,7 @@ need no compiler: `fs.clj` (babashka.fs-flavored), `process.clj`
 ## Standalone binaries
 
 ```sh
-./clove bundle.clj myscript.clj mybinary       # one ~500 KB executable, no deps
+./clove bundle.clj myscript.clj mybinary       # one ~570 KB executable, no deps
 ./clove bundle.clj --static myscript.clj out   # static: no glibc dep, best to share
 ./clove bundle.clj --windows myscript.clj out.exe   # cross-compile a Windows .exe
 ```
@@ -473,6 +473,18 @@ int main(int argc, char **argv) {
 
 See `examples/host.c` for a fuller demo (C-side state mutated from scripts,
 maps built in C, results consumed back). Build it with `make example`.
+
+`clove.c` is the only file you need. The `clove` command adds two layers that
+an embedded clove leaves out unless you put the file next to `clove.c` and
+define its macro:
+
+| File | Macro | What scripts get |
+|---|---|---|
+| `os.h` | `CLOVE_OS` | `sh`, `clojure.java.shell`, `tcp/*` sockets, the FFI (link with `-ldl`) |
+| `compat.h` | `CLOVE_COMPAT` | `java.time`, `java.util`, `java.io.File`, MD5, `cl-format` and other JVM classes |
+
+Without `os.h` a script can't run commands, open sockets or load C code. It can
+still read and write files.
 
 Embedding rules:
 - Call `clove_set_stack_base` with an address near the top of the thread's

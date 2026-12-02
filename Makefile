@@ -11,7 +11,7 @@ BATTERIES = docs.clj claude.clj tasks.clj inspect.clj libc.clj json.clj fs.clj p
 # once where Java rounds twice.
 FPFLAGS = -ffp-contract=off
 
-clove: clove.c
+clove: clove.c os.h compat.h cli.h
 	$(CC) $(CFLAGS) $(FPFLAGS) -DCLOVE_SHAREDIR='"$(SHAREDIR)"' -o $@ $< -lm -ldl
 
 run: clove
@@ -36,6 +36,7 @@ endef
 test: clove
 	$(call run_suite,)
 	@$(MAKE) --no-print-directory conformance
+	@$(MAKE) --no-print-directory test-core
 	@echo "all tests pass (normal + conformance)"
 
 # Adds the GC-stress pass: collect every 512 allocations instead of the
@@ -45,6 +46,11 @@ test: clove
 test-full: test
 	$(call run_suite,CLOVE_GC_STRESS=1)
 	@echo "all tests pass (normal + GC stress + conformance)"
+
+# clove.c on its own, as an embedder builds it: no os.h, compat.h or libdl
+test-core: tests/core.c clove.c
+	$(CC) $(CFLAGS) -o tests/core tests/core.c -lm
+	@./tests/core
 
 # Diff the conformance corpus against the checked-in JVM-Clojure golden file.
 # With babashka on PATH the golden is re-derived live instead.
@@ -72,7 +78,7 @@ install: clove
 	install -m 755 clove $(DESTDIR)$(PREFIX)/bin/clove
 	install -d $(DESTDIR)$(SHAREDIR)
 	install -m 644 $(BATTERIES) $(DESTDIR)$(SHAREDIR)/
-	install -m 644 clove.c $(DESTDIR)$(SHAREDIR)/   # `clove bundle` needs the source
+	install -m 644 clove.c os.h compat.h cli.h $(DESTDIR)$(SHAREDIR)/   # `clove bundle` needs the source
 	@# every vendored source, whatever directories exist -- a new vendor/ lib
 	@# needs no Makefile edit (plain install -d/-m: BSD install has no -D)
 	@find vendor -type f \( -name '*.clj' -o -name '*.cljc' -o -name '*.edn' \) | while read -r f; do \
@@ -85,7 +91,7 @@ uninstall:
 	rm -rf $(DESTDIR)$(SHAREDIR)
 
 clean:
-	rm -f examples/host
+	rm -f examples/host tests/core
 	rm -f clove
 
 print-batteries:
@@ -95,4 +101,4 @@ lint:
 	clj-kondo --lint json.clj libc.clj test.clj examples 2>/dev/null || true
 	@echo "(name files .cljc if they use #?(:clove ...) reader conditionals)"
 
-.PHONY: run test test-full test-pty conformance fuzz clean example lint install uninstall print-batteries
+.PHONY: run test test-full test-pty test-core conformance fuzz clean example lint install uninstall print-batteries

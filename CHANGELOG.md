@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Changed
+- `clove.c` is now a core that embeds on its own, and the rest of the `clove`
+  command sits in three files beside it: `os.h` (sockets, processes, `sh`,
+  FFI), `compat.h` (`java.time` local and zoned types, `java.util`
+  collections and `Random`, `java.io.File`, `clojure.java.io`, String,
+  Character and BigDecimal methods, MD5, `print-table`, `cl-format`) and
+  `cli.h` (REPL, line editor, nREPL, subcommands). The command, bundles and
+  notebooks have everything they had.
+- **Breaking for embedders:** a program that includes `clove.c` gets the core
+  alone. Define `CLOVE_OS` or `CLOVE_COMPAT`, with the file beside `clove.c`,
+  to keep those layers. The core no longer needs `-ldl`. Building the command
+  needs all four files.
+
 ### Fixed
 - `rem` and `mod` of doubles were wrong where the C compiler fuses
   multiply-adds: the v0.11.0 Linux binary, and probably arm64. `(rem 2.0 1/3)`

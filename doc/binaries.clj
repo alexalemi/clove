@@ -2,7 +2,7 @@
 ;;
 ;; `clove bundle` compiles a script and the interpreter into one executable.
 ;; It needs no `clove` installed and no files beside it, and it comes out
-;; around 500 KB.
+;; around 570 KB.
 ;;
 ;; ```sh
 ;; clove bundle wordcount.clj wordcount

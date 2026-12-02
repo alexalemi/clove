@@ -148,7 +148,7 @@
       (println (str "  embedding " (count dep-list) " dependency file(s): "
                     (str/join " " (map first dep-list)))))
     (spit cfile
-      (str "#define CLOVE_NO_MAIN\n"
+      (str "#define CLOVE_NO_MAIN\n#define CLOVE_OS\n#define CLOVE_COMPAT\n"
            "#include \"clove.c\"\n"
            "static const unsigned char script[] = {"
            ;; raw UTF-8 bytes, not codepoints — non-ASCII must round-trip
