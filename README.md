@@ -47,7 +47,7 @@ source in a few seconds and installs to `~/.local`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/alexalemi/clove/main/install.sh | sh
-# options: sh -s -- --version v0.11.0 --prefix /usr/local --test
+# options: sh -s -- --version v0.12.0 --prefix /usr/local --test
 ```
 
 `clove update` moves an installed clove to the latest release.

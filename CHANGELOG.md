@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.12.0 — 2026-12-02
+
 ### Changed
 - `clove.c` is now a core that embeds on its own, and the rest of the `clove`
   command sits in three files beside it: `os.h` (sockets, processes, `sh`,

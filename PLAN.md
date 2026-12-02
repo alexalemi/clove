@@ -9,9 +9,9 @@ complete milestone log (roadmap items 1–50-odd, the July/August arc
 summaries) is in [HISTORY.md](HISTORY.md); user-facing changes per release
 are in [CHANGELOG.md](CHANGELOG.md); the feature surface is in the README.
 
-## Status (as of 2026-12-02, v0.11.0)
+## Status (as of 2026-12-02, v0.12.0)
 
-~19,700 lines in clove.c (~24,000 with os.h, compat.h, cli.h), zero warnings, ~2200 assertions in `tests.clj` + ~540-expression
+~19,700 lines in clove.c (~24,000 with os.h, compat.h, cli.h), zero warnings, ~2670 assertions in `tests.clj` + ~685-expression
 conformance corpus diffed against a JVM golden (`make conformance`), ASan/UBSan clean
 (ASan needs `ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0` —
 required by conservative stack scanning, same as Boehm GC). CI: Linux (+ASan at

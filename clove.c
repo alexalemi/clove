@@ -143,7 +143,7 @@ extern int _NSGetExecutablePath(char *buf, uint32_t *bufsize);
 #endif
 #endif  /* _WIN32 */
 
-#define CLOVE_VERSION "0.11.0"
+#define CLOVE_VERSION "0.12.0"
 #ifndef CLOVE_SHAREDIR
 #define CLOVE_SHAREDIR "/usr/local/share/clove"
 #endif

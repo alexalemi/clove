@@ -14,7 +14,7 @@
 ;;
 ;; A model's idea of how Clojure behaves is no substitute for Clojure, so
 ;; clove is tested against Clojure itself. There are over 2,000 assertions
-;; in the test suite, and every bug fix adds one. A corpus of 545
+;; in the test suite, and every bug fix adds one. A corpus of 685
 ;; expressions has to produce the same output as JVM Clojure. Every night, a
 ;; fuzzer generates random expressions, runs them through clove and through
 ;; babashka, and reports where they disagree. CI runs the suite on Linux,
