@@ -16071,21 +16071,79 @@ static Clove *prim_read_string(CloveEnv *env, Clove **argv, int nargs) {
     return form ? form : NIL;
 }
 
+/* Whether id names an IANA zone in the system database. libc reads an unknown
+ * TZ as UTC, so the file is checked first. */
+static bool tz_known(const char *id) {
+    if (!isalpha((unsigned char)id[0]) || strstr(id, "..")) return false;
+    const char *dirs[] = { getenv("TZDIR"), "/usr/share/zoneinfo", "/usr/lib/zoneinfo" };
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
+        char path[1024], magic[4];
+        if (!dirs[i]) continue;
+        int n = snprintf(path, sizeof path, "%s/%s", dirs[i], id);
+        if (n < 0 || (size_t)n >= sizeof path) continue;
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        bool ok = fread(magic, 1, 4, f) == 4 && !memcmp(magic, "TZif", 4);
+        fclose(f);
+        if (ok) return true;
+    }
+    return false;
+}
+
+/* (clove/system-tz*) → the IANA id of the local zone, or nil when it has none. */
+static Clove *prim_system_tz(CloveEnv *env, Clove **argv, int nargs) {
+    (void)env; (void)argv; (void)nargs;
+    const char *id = getenv("TZ");
+    if (id) {
+        if (*id == ':') id++;
+        return tz_known(id) ? mk_str(id, strlen(id)) : NIL;
+    }
+#ifndef _WIN32
+    char link[1024];
+    ssize_t n = readlink("/etc/localtime", link, sizeof link - 1);
+    if (n > 0) {
+        link[n] = 0;
+        char *z = strstr(link, "zoneinfo/");
+        if (z && tz_known(z + 9)) return mk_str(z + 9, strlen(z + 9));
+    }
+#endif
+    return NIL;
+}
+
 /* (clove/tz-offset-ms* epoch-ms) → the local zone's UTC offset at that instant
- * (LocalDate/now, LocalDateTime/now read the system zone, as the JVM does). */
+ * (LocalDate/now, LocalDateTime/now read the system zone, as the JVM does).
+ * (clove/tz-offset-ms* epoch-ms id) → the same for an IANA zone, nil if unknown.
+ * shortcut: swaps TZ process-wide, parse TZif if a threaded embedder needs it. */
 static Clove *prim_tz_offset(CloveEnv *env, Clove **argv, int nargs) {
     (void)env;
     time_t t = nargs > 0 && argv[0] != NIL ? (time_t)(as_int(argv[0], "tz-offset") / 1000) : time(NULL);
     struct tm lt, gt;
+    if (nargs > 1 && argv[1] != NIL) {
+        const char *id = as_str(argv[1], "tz-offset");
+#ifdef _WIN32
+        (void)id;
+        return NIL;
+#else
+        if (!tz_known(id)) return NIL;
+        const char *cur = getenv("TZ");
+        char *saved = cur ? strdup(cur) : NULL;
+        setenv("TZ", id, 1);
+        tzset();
+        localtime_r(&t, &lt);
+        if (saved) setenv("TZ", saved, 1); else unsetenv("TZ");
+        tzset();
+        free(saved);
+        gmtime_r(&t, &gt);
+#endif
+    } else {
 #ifdef _WIN32
     localtime_s(&lt, &t); gmtime_s(&gt, &t);
 #else
     localtime_r(&t, &lt); gmtime_r(&t, &gt);
 #endif
-    int64_t ld = (int64_t)lt.tm_yday + 365 * (int64_t)lt.tm_year, gd = (int64_t)gt.tm_yday + 365 * (int64_t)gt.tm_year;
-    int64_t secs = ((ld - gd) * 24 + (lt.tm_hour - gt.tm_hour)) * 3600 + (lt.tm_min - gt.tm_min) * 60;
-    if (ld != gd && lt.tm_year != gt.tm_year) secs = (lt.tm_year > gt.tm_year ? 1 : -1) * 86400
-        + ((lt.tm_hour - gt.tm_hour) * 3600 + (lt.tm_min - gt.tm_min) * 60);
+    }
+    int64_t days = lt.tm_year == gt.tm_year ? lt.tm_yday - gt.tm_yday : lt.tm_year > gt.tm_year ? 1 : -1;
+    int64_t secs = (days * 24 + (lt.tm_hour - gt.tm_hour)) * 3600 + (lt.tm_min - gt.tm_min) * 60 + (lt.tm_sec - gt.tm_sec);
     return mk_int(secs * 1000);
 }
 
@@ -18470,6 +18528,7 @@ CloveEnv *clove_new_env(void) {
     clove_define_native(e, "clove/bytes->str*", prim_bytes_to_str);
     clove_define_native(e, "clove/read-one*",   prim_read_one);
     clove_define_native(e, "clove/tz-offset-ms*", prim_tz_offset);
+    clove_define_native(e, "clove/system-tz*", prim_system_tz);
     clove_define_native(e, "str/index-of",     prim_index_of);
     clove_define_native(e, "str/replace-first", prim_replace_first);
     clove_define_native(e, "bit-and", prim_bit_and);
@@ -19212,7 +19271,6 @@ CloveEnv *clove_new_env(void) {
         "(clove/reg-method! 'toString :Instant (fn [this] (clove/instant-iso* (:ms this))))\n"
         "(def java.time.format.DateTimeFormatter :DateTimeFormatter)\n"
         "(def java.time.format.DateTimeFormatter/ISO_INSTANT {:clove/type :DateTimeFormatter :kind :iso-instant})\n"
-        "(clove/reg-method! 'format :DateTimeFormatter (fn [this t] (clove/instant-iso* (:ms t))))\n"
         "(def java.util.Date :Date)\n"
         "(defn java.util.Date. ([] {:clove/type :Date :ms (quot (clove/now-us*) 1000)})\n"
         "                      ([ms] {:clove/type :Date :ms (long ms)}))\n"
@@ -19220,8 +19278,6 @@ CloveEnv *clove_new_env(void) {
         "(clove/reg-method! 'getTime :Date (fn [this] (:ms this)))\n"
         "(clove/reg-method! 'toString :Date (fn [this] (clove/instant-iso* (:ms this))))\n"
         "(def java.sql.Date :SqlDate)\n"
-        "(def java.time.ZoneId :ZoneId)\n"
-        "(defn java.time.ZoneId/systemDefault [] {:clove/type :ZoneId})\n"
         "(def java.util.UUID :UUID)\n"
         "(defn java.util.UUID/randomUUID [] (random-uuid))\n"
         "(defn java.util.UUID/fromString [s] (or (parse-uuid s) (throw (IllegalArgumentException. (str \"Invalid UUID string: \" s)))))\n"
@@ -20656,9 +20712,9 @@ CloveEnv *clove_new_env(void) {
         "      silently\n"
         "      (throw (clove/ex-typed* :IOException (ex-info (str \"Couldn't delete \" f) {})))))\n"
         "(defn clojure.java.io/copy [in out & _]\n"
-        "  (let [content (if (or (string? in) (= :File (:clove/type in)))\n"
-        "                  (if (and (string? in) (not (clove/file-op* :exists in))) in (slurp in))\n"
-        "                  (slurp in))]\n"
+        "  (let [content (cond (bytes? in) (String. in)\n"
+        "                      (and (string? in) (not (clove/file-op* :exists in))) in\n"
+        "                      :else (slurp in))]\n"
         "    (if (and (map? out) (= :StringBuilder (:clove/type out)))\n"
         "      (.append out content)\n"
         "      (spit (str out) content))\n"
@@ -20822,7 +20878,8 @@ CloveEnv *clove_new_env(void) {
         "(defn java.time.LocalDate/ofEpochDay [n] (clove/ld n))\n"
         "(defn java.time.LocalDate/now []\n"
         "  (let [ms (quot (clove/now-us*) 1000)] (clove/ld (Math/floorDiv (+ ms (clove/tz-offset-ms* ms)) 86400000))))\n"
-        "(defn java.time.LocalDate/parse [s & _]\n"
+        "(defn java.time.LocalDate/parse [s & [fmt]]\n"
+        "  (when fmt (throw (UnsupportedOperationException. \"LocalDate/parse with a formatter is not supported\")))\n"
         "  (if-let [[_ y m d] (re-matches #\"(-?\\d{4,})-(\\d{2})-(\\d{2})\" (str s))]\n"
         "    (clove/ld-of (parse-long y) (parse-long m) (parse-long d))\n"
         "    (throw (clove/ex-typed* :DateTimeParseException (ex-info (str \"Text '\" s \"' could not be parsed at index 0\") {})))))\n"
@@ -20860,12 +20917,191 @@ CloveEnv *clove_new_env(void) {
         "               'isAfter (fn [t o] (> (:epoch-day t) (:epoch-day o)))\n"
         "               'isEqual (fn [t o] (= (:epoch-day t) (:epoch-day o)))\n"
         "               'compareTo (fn [t o] (compare (:epoch-day t) (:epoch-day o)))\n"
-        "               'toString (fn [t] (let [[y m d] (clove/ld-ymd t)] (format \"%04d-%02d-%02d\" y m d)))\n"
-        "               'format (fn [t _fmt] (let [[y m d] (clove/ld-ymd t)] (format \"%04d-%02d-%02d\" y m d)))}]\n"
+        "               'toString (fn [t] (let [[y m d] (clove/ld-ymd t)] (format \"%04d-%02d-%02d\" y m d)))}]\n"
         "  (clove/reg-method! m :LocalDate f))\n"
         "(def java.time.temporal.ChronoUnit/DAYS {:clove/type :ChronoUnit :unit :days})\n"
         "(def ChronoUnit/DAYS java.time.temporal.ChronoUnit/DAYS)\n"
         "(clove/reg-method! 'between :ChronoUnit (fn [u a b] (case (:unit u) :days (- (:epoch-day b) (:epoch-day a)))))\n"
+        ";; java.time zones and date-times, to the millisecond:\n"
+        ";; ZoneId {:id s}, LocalDateTime {:ms local}, ZonedDateTime {:ms epoch :off ms :zone z}\n"
+        "(def java.time.ZoneId :ZoneId) (def java.time.ZoneOffset :ZoneId)\n"
+        "(def java.time.LocalDateTime :LocalDateTime) (def java.time.ZonedDateTime :ZonedDateTime)\n"
+        "(def java.time.Month :Month)\n"
+        "(defn clove/off-id [ms]\n"
+        "  (let [s (quot (abs ms) 1000) sec (rem s 60)]\n"
+        "    (if (zero? s) \"Z\"\n"
+        "      (str (if (neg? ms) \"-\" \"+\") (format \"%02d:%02d\" (quot s 3600) (rem (quot s 60) 60)) (when (pos? sec) (format \":%02d\" sec))))))\n"
+        "(defn clove/zone-offset [z ms]\n"
+        "  (cond (:off z) (:off z)\n"
+        "        (:id z) (clove/tz-offset-ms* ms (:id z))\n"
+        "        :else (clove/tz-offset-ms* ms)))\n"
+        "(defn java.time.ZoneId/of [id]\n"
+        "  (if-let [[_ sign h m] (re-matches #\"([+-])(\\d{1,2})(?::?(\\d{2}))?\" id)]\n"
+        "    (let [off (* (if (= sign \"-\") -60000 60000) (+ (* 60 (parse-long h)) (parse-long (or m \"0\"))))]\n"
+        "      (when (> (abs off) 64800000)\n"
+        "        (throw (clove/ex-typed* :DateTimeException (ex-info (str \"Invalid ID for ZoneOffset: \" id) {}))))\n"
+        "      {:clove/type :ZoneId :id (clove/off-id off) :off off})\n"
+        "    (cond (= id \"Z\") {:clove/type :ZoneId :id \"Z\" :off 0}\n"
+        "          (#{\"UTC\" \"GMT\" \"UT\"} id) {:clove/type :ZoneId :id id :off 0}\n"
+        "          (clove/tz-offset-ms* 0 id) {:clove/type :ZoneId :id id}\n"
+        "          :else (throw (clove/ex-typed* :DateTimeException (ex-info (str \"Unknown time-zone ID: \" id) {}))))))\n"
+        "(def java.time.ZoneOffset/UTC (java.time.ZoneId/of \"Z\"))\n"
+        "(defn java.time.ZoneId/systemDefault []\n"
+        "  (if-let [id (clove/system-tz*)] (java.time.ZoneId/of id) {:clove/type :ZoneId}))\n"
+        "(doseq [m ['toString 'getId]] (clove/reg-method! m :ZoneId (fn [z] (or (:id z) \"localtime\"))))\n"
+        "(defn clove/ldt [ms] {:clove/type :LocalDateTime :ms ms})\n"
+        "(defn clove/zdt [ms z] {:clove/type :ZonedDateTime :ms ms :off (clove/zone-offset z ms) :zone z})\n"
+        ";; a local time in a DST overlap takes the earlier offset, one in a gap moves past it\n"
+        "(defn clove/zdt-local [local z]\n"
+        "  (let [before (clove/zone-offset z (- local 86400000)) after (clove/zone-offset z (+ local 86400000))\n"
+        "        fits? (fn [off] (= off (clove/zone-offset z (- local off))))]\n"
+        "    (clove/zdt (- local (if (or (fits? before) (not (fits? after))) before after)) z)))\n"
+        "(defn clove/now-ms [] (quot (clove/now-us*) 1000))\n"
+        "(defn clove/local-ms [t]\n"
+        "  (case (:clove/type t)\n"
+        "    :LocalDate (* 86400000 (:epoch-day t))\n"
+        "    :LocalDateTime (:ms t)\n"
+        "    :ZonedDateTime (+ (:ms t) (:off t))))\n"
+        "(defn clove/dt-date [t] (clove/ld (Math/floorDiv (clove/local-ms t) 86400000)))\n"
+        "(defn clove/dt-with-local [t ms] (if (= :ZonedDateTime (:clove/type t)) (clove/zdt-local ms (:zone t)) (clove/ldt ms)))\n"
+        "(defn clove/dt-of [y mo d h mi s nano]\n"
+        "  (when-not (and (<= 0 h 23) (<= 0 mi 59) (<= 0 s 59))\n"
+        "    (throw (clove/ex-typed* :DateTimeException (ex-info (str \"Invalid time: \" h \":\" mi \":\" s) {}))))\n"
+        "  (+ (* 86400000 (:epoch-day (clove/ld-of y mo d))) (* 3600000 h) (* 60000 mi) (* 1000 s) (quot nano 1000000)))\n"
+        "(defn java.time.Instant/ofEpochSecond ([s] (java.time.Instant/ofEpochSecond s 0))\n"
+        "  ([s nano] (java.time.Instant/ofEpochMilli (+ (* 1000 s) (Math/floorDiv nano 1000000)))))\n"
+        "(defn java.time.LocalDateTime/of\n"
+        "  ([y mo d h mi] (clove/ldt (clove/dt-of y mo d h mi 0 0)))\n"
+        "  ([y mo d h mi s] (clove/ldt (clove/dt-of y mo d h mi s 0)))\n"
+        "  ([y mo d h mi s nano] (clove/ldt (clove/dt-of y mo d h mi s nano))))\n"
+        "(defn java.time.LocalDateTime/ofInstant [i z] (clove/ldt (clove/local-ms (clove/zdt (:ms i) z))))\n"
+        "(defn java.time.LocalDateTime/now ([] (java.time.LocalDateTime/now (java.time.ZoneId/systemDefault)))\n"
+        "  ([z] (java.time.LocalDateTime/ofInstant (java.time.Instant/now) z)))\n"
+        "(defn java.time.ZonedDateTime/ofInstant [i z] (clove/zdt (:ms i) z))\n"
+        "(defn java.time.ZonedDateTime/now ([] (java.time.ZonedDateTime/now (java.time.ZoneId/systemDefault)))\n"
+        "  ([z] (clove/zdt (clove/now-ms) z)))\n"
+        "(defn java.time.ZonedDateTime/of\n"
+        "  ([ldt z] (clove/zdt-local (clove/local-ms ldt) z))\n"
+        "  ([y mo d h mi s nano z] (clove/zdt-local (clove/dt-of y mo d h mi s nano) z)))\n"
+        "(defn clove/ldt-iso [ms]\n"
+        "  (let [[y mo d msod] (clove/civil-from-ms* ms) s (rem (quot msod 1000) 60) f (rem msod 1000)]\n"
+        "    (str (format \"%04d-%02d-%02dT%02d:%02d\" y mo d (quot msod 3600000) (rem (quot msod 60000) 60))\n"
+        "         (when (or (pos? s) (pos? f)) (format \":%02d\" s))\n"
+        "         (when (pos? f) (format \".%03d\" f)))))\n"
+        "(doseq [ty [:LocalDateTime :ZonedDateTime]\n"
+        "        :let [msod (fn [t] (Math/floorMod (clove/local-ms t) 86400000))\n"
+        "              sort-key (if (= ty :ZonedDateTime) :ms clove/local-ms)]]\n"
+        "  ;; date arithmetic keeps the local time of day; time arithmetic moves the instant\n"
+        "  (doseq [m '[plusDays minusDays plusWeeks minusWeeks plusMonths minusMonths plusYears minusYears withDayOfMonth withMonth withYear]]\n"
+        "    (clove/reg-method! m ty (fn [t n] (clove/dt-with-local t (+ (msod t) (clove/local-ms ((get-in @clove/deftype-methods [m :LocalDate]) (clove/dt-date t) n)))))))\n"
+        "  (doseq [m '[getYear getMonthValue getDayOfMonth getDayOfYear getDayOfWeek]]\n"
+        "    (clove/reg-method! m ty (fn [t] ((get-in @clove/deftype-methods [m :LocalDate]) (clove/dt-date t)))))\n"
+        "  (doseq [[unit k] [[\"Hours\" 3600000] [\"Minutes\" 60000] [\"Seconds\" 1000]] [op f] [[\"plus\" +] [\"minus\" -]]]\n"
+        "    (clove/reg-method! (symbol (str op unit)) ty\n"
+        "      (fn [t n] (let [ms (f (:ms t) (* k n))] (if (= ty :ZonedDateTime) (clove/zdt ms (:zone t)) (clove/ldt ms))))))\n"
+        "  (doseq [[m f] {'getHour (fn [t] (quot (msod t) 3600000))\n"
+        "                 'getMinute (fn [t] (rem (quot (msod t) 60000) 60))\n"
+        "                 'getSecond (fn [t] (rem (quot (msod t) 1000) 60))\n"
+        "                 'getNano (fn [t] (* 1000000 (rem (msod t) 1000)))\n"
+        "                 'toLocalDate clove/dt-date\n"
+        "                 'toLocalDateTime (fn [t] (clove/ldt (clove/local-ms t)))\n"
+        "                 'isBefore (fn [t o] (< (sort-key t) (sort-key o)))\n"
+        "                 'isAfter (fn [t o] (> (sort-key t) (sort-key o)))\n"
+        "                 'isEqual (fn [t o] (= (sort-key t) (sort-key o)))\n"
+        "                 'compareTo (fn [t o] (compare (sort-key t) (sort-key o)))}]\n"
+        "    (clove/reg-method! m ty f)))\n"
+        "(clove/reg-method! 'toString :LocalDateTime (fn [t] (clove/ldt-iso (:ms t))))\n"
+        "(clove/reg-method! 'atZone :LocalDateTime (fn [t z] (clove/zdt-local (:ms t) z)))\n"
+        "(doseq [[m f] {'toString (fn [t] (let [z (:zone t) off (clove/off-id (:off t)) id (or (:id z) \"localtime\")]\n"
+        "                                   (str (clove/ldt-iso (clove/local-ms t)) off (when-not (= id off) (str \"[\" id \"]\")))))\n"
+        "               'getZone :zone\n"
+        "               'getOffset (fn [t] {:clove/type :ZoneId :id (clove/off-id (:off t)) :off (:off t)})\n"
+        "               'toInstant (fn [t] (java.time.Instant/ofEpochMilli (:ms t)))\n"
+        "               'toEpochSecond (fn [t] (Math/floorDiv (:ms t) 1000))\n"
+        "               'withZoneSameInstant (fn [t z] (clove/zdt (:ms t) z))}]\n"
+        "  (clove/reg-method! m :ZonedDateTime f))\n"
+        "(doseq [[m f] {'getEpochSecond (fn [t] (Math/floorDiv (:ms t) 1000))\n"
+        "               'atZone (fn [t z] (clove/zdt (:ms t) z))\n"
+        "               'isBefore (fn [t o] (< (:ms t) (:ms o)))\n"
+        "               'isAfter (fn [t o] (> (:ms t) (:ms o)))}]\n"
+        "  (clove/reg-method! m :Instant f))\n"
+        "(clove/reg-method! 'atStartOfDay :LocalDate\n"
+        "  (fn ([t] (clove/ldt (clove/local-ms t))) ([t z] (clove/zdt-local (clove/local-ms t) z))))\n"
+        "(def clove/month-names [\"January\" \"February\" \"March\" \"April\" \"May\" \"June\" \"July\" \"August\" \"September\" \"October\" \"November\" \"December\"])\n"
+        "(doseq [ty [:LocalDate :LocalDateTime :ZonedDateTime]]\n"
+        "  (clove/reg-method! 'getMonth ty (fn [t] {:clove/type :Month :value (second (clove/ld-ymd (clove/dt-date t)))})))\n"
+        "(clove/reg-method! 'getValue :Month :value)\n"
+        "(doseq [m ['toString 'name]] (clove/reg-method! m :Month (fn [m] (str/upper-case (nth clove/month-names (dec (:value m)))))))\n"
+        "(defn clove/dt-bad-pattern [msg] (throw (IllegalArgumentException. msg)))\n"
+        ";; pattern → literal strings and [letter width] fields\n"
+        "(defn clove/dt-pattern [p]\n"
+        "  (loop [cs (seq p) out []]\n"
+        "    (if-let [c (first cs)]\n"
+        "      (cond (= c \\')\n"
+        "            (if (= \\' (second cs))\n"
+        "              (recur (nnext cs) (conj out \"'\"))\n"
+        "              (let [[lit more] (loop [cs (next cs) lit \"\"]\n"
+        "                                 (cond (nil? cs) (clove/dt-bad-pattern (str \"Pattern ends with an incomplete string literal: \" p))\n"
+        "                                       (not= \\' (first cs)) (recur (next cs) (str lit (first cs)))\n"
+        "                                       (= \\' (second cs)) (recur (nnext cs) (str lit \"'\"))\n"
+        "                                       :else [lit (next cs)]))]\n"
+        "                (recur more (conj out lit))))\n"
+        "            (re-matches #\"[A-Za-z]\" (str c))\n"
+        "            (let [n (count (take-while #(= c %) cs))\n"
+        "                  widths {\\y 4 \\u 4 \\M 4 \\d 2 \\D 3 \\E 4 \\a 1 \\H 2 \\h 2 \\m 2 \\s 2 \\S 9 \\X 3 \\x 3}]\n"
+        "              (when-not (or (<= n (widths c 0)) (and (= c \\V) (= n 2)))\n"
+        "                (clove/dt-bad-pattern (str \"Unsupported pattern: \" (apply str (repeat n c)))))\n"
+        "              (when (or (and (#{\\y \\u} c) (= n 3)) (and (= c \\D) (= n 2)))\n"
+        "                (clove/dt-bad-pattern (str \"Unsupported pattern: \" (apply str (repeat n c)))))\n"
+        "              (recur (seq (drop n cs)) (conj out [c n])))\n"
+        "            (#{\\[ \\] \\{ \\} \\#} c) (clove/dt-bad-pattern (str \"Unsupported pattern character: \" c))\n"
+        "            :else (recur (next cs) (conj out (str c))))\n"
+        "      out)))\n"
+        "(defn java.time.format.DateTimeFormatter/ofPattern [p & _locale]\n"
+        "  {:clove/type :DateTimeFormatter :kind :pattern :pattern (clove/dt-pattern p)})\n"
+        "(clove/reg-method! 'withZone :DateTimeFormatter (fn [f z] (assoc f :zone z)))\n"
+        "(defn clove/dt-field [t [c n]]\n"
+        "  (let [ty (:clove/type t)\n"
+        "        date? (#{:LocalDate :LocalDateTime :ZonedDateTime} ty) zoned? (= ty :ZonedDateTime)]\n"
+        "    (when-not (cond (#{\\X \\x \\V} c) zoned? (#{\\y \\u \\M \\d \\D \\E} c) date? :else (and date? (not= ty :LocalDate)))\n"
+        "      (throw (clove/ex-typed* :UnsupportedTemporalTypeException (ex-info (str \"Unsupported field: \" c) {}))))\n"
+        "    (let [ms (clove/local-ms t) [y mo d msod] (clove/civil-from-ms* ms)\n"
+        "          pad (fn [v] (format (str \"%0\" n \"d\") v))\n"
+        "          h (quot msod 3600000)\n"
+        "          off (fn [] (let [a (quot (abs (:off t)) 60000) mi (rem a 60)]\n"
+        "                       (str (if (neg? (:off t)) \"-\" \"+\") (format \"%02d\" (quot a 60))\n"
+        "                            (when (or (> n 1) (pos? mi)) (str (when (= n 3) \":\") (format \"%02d\" mi))))))]\n"
+        "      (case c\n"
+        "        (\\y \\u) (if (= n 2) (format \"%02d\" (Math/floorMod y 100)) (pad y))\n"
+        "        \\M (let [nm (nth clove/month-names (dec mo))] (case n 4 nm 3 (subs nm 0 3) (pad mo)))\n"
+        "        \\d (pad d)\n"
+        "        \\D (pad (.getDayOfYear (clove/dt-date t)))\n"
+        "        \\E (let [nm (str/capitalize (str (.getDayOfWeek (clove/dt-date t))))] (if (= n 4) nm (subs nm 0 3)))\n"
+        "        \\a (if (< h 12) \"AM\" \"PM\")\n"
+        "        \\H (pad h)\n"
+        "        \\h (pad (inc (mod (dec h) 12)))\n"
+        "        \\m (pad (rem (quot msod 60000) 60))\n"
+        "        \\s (pad (rem (quot msod 1000) 60))\n"
+        "        \\S (subs (format \"%03d000000\" (rem msod 1000)) 0 n)\n"
+        "        \\X (if (zero? (:off t)) \"Z\" (off))\n"
+        "        \\x (off)\n"
+        "        \\V (str (:zone t))))))\n"
+        "(defn clove/dt-format [t f]\n"
+        "  (let [t (if (and (:zone f) (#{:Instant :ZonedDateTime} (:clove/type t))) (clove/zdt (:ms t) (:zone f)) t)]\n"
+        "    (if (= :iso-instant (:kind f))\n"
+        "      (if (#{:Instant :ZonedDateTime} (:clove/type t))\n"
+        "        (clove/instant-iso* (:ms t))\n"
+        "        (throw (clove/ex-typed* :UnsupportedTemporalTypeException (ex-info \"Unsupported field: InstantSeconds\" {}))))\n"
+        "      (apply str (map (fn [x] (if (string? x) x (clove/dt-field t x))) (:pattern f))))))\n"
+        "(clove/reg-method! 'format :DateTimeFormatter (fn [f t] (clove/dt-format t f)))\n"
+        "(doseq [ty [:LocalDate :LocalDateTime :ZonedDateTime]] (clove/reg-method! 'format ty clove/dt-format))\n"
+        ";; the bare names an (import java.time.X) leaves behind\n"
+        "(doseq [[cls members] '{ZoneId [of systemDefault] ZoneOffset [UTC] Instant [now ofEpochMilli ofEpochSecond]\n"
+        "                        LocalDateTime [of now ofInstant] ZonedDateTime [of now ofInstant]\n"
+        "                        format.DateTimeFormatter [ofPattern ISO_INSTANT]}\n"
+        "        m members\n"
+        "        :let [short (last (str/split (str cls) \".\"))]]\n"
+        "  (eval (list 'def (symbol short (str m)) (symbol (str \"java.time.\" cls) (str m)))))\n"
         ";; clojure.pprint/print-table and a cl-format subset\n"
         "(defn clojure.pprint/print-table\n"
         "  ([rows] (clojure.pprint/print-table (keys (first rows)) rows))\n"

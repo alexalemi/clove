@@ -4098,6 +4098,57 @@
 (assert= [2 true #{1 2}] (let [s (java.util.HashSet. [1 2 2])] [(count s) (.contains s 2) (into #{} s)]))
 (assert= [2 2 1 3 0] (let [d (java.util.ArrayDeque.)] (.push d 1) (.push d 2) (.offer d 3) [(.peek d) (.pop d) (.poll d) (.pollLast d) (.size d)]))
 (assert= [3 [1 2]] [(.peek [1 2 3]) (.pop [1 2 3])])                       ; persistent stacks keep .peek/.pop
+;; java.time zones and formatters (DST and pattern cases vs the JVM: conformance.txt)
+(assert= ["1970-01-01T05:30+05:30" "Z" "14:07" "2024-03-05 2:07 PM Tue Mar"]
+         (let [t (java.time.LocalDateTime/of 2024 3 5 14 7)]
+           [(str (java.time.ZonedDateTime/ofInstant (java.time.Instant/ofEpochSecond 0) (java.time.ZoneId/of "+5:30")))
+            (str java.time.ZoneOffset/UTC)
+            (.format t (java.time.format.DateTimeFormatter/ofPattern "HH:mm"))
+            (.format (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd h:mm a EEE MMM") t)]))
+(assert= "05/03/24" (.format (java.time.LocalDate/of 2024 3 5) (java.time.format.DateTimeFormatter/ofPattern "dd/MM/yy")))
+(assert= [12 "DECEMBER" 2] [(.getValue (.getMonth (java.time.LocalDate/of 2024 12 1))) (str (.getMonth (java.time.LocalDate/of 2024 12 1))) (.getValue (first {:a 2}))])
+(assert= "Unknown time-zone ID: Bad/Zone" (try (java.time.ZoneId/of "Bad/Zone") (catch Exception e (ex-message e))))
+(assert= :threw (try (java.time.LocalDate/parse "01/02/2024" (java.time.format.DateTimeFormatter/ofPattern "dd/MM/yyyy")) (catch Exception e :threw)))
+(when (clove/tz-offset-ms* 0 "America/New_York")   ; needs a zone database
+  (assert= "2024-12-31T23:59-05:00[America/New_York]"   ; offset across New Year of a leap year
+           (str (java.time.ZonedDateTime/of 2024 12 31 23 59 0 0 (java.time.ZoneId/of "America/New_York"))))
+  (let [local (clove/tz-offset-ms* 0)]                  ; a zone lookup leaves TZ alone
+    (java.time.ZoneId/of "Asia/Tokyo")
+    (assert= local (clove/tz-offset-ms* 0))))
+(let [f (java.io.File/createTempFile "clove" "copy")]
+  (clojure.java.io/copy (byte-array [65 -1 0 66]) f)
+  (assert= [65 -1 0 66] (vec (.getBytes (slurp f))))
+  (.delete f))
+(require '[babashka.fs :as bfs])
+(assert= ["2026/input/01.txt" "/a/b" "a" "/"] [(bfs/path "2026" "input" "01.txt") (bfs/path "/a/" "/b") (bfs/path "a" "") (bfs/path "/")])
+;; babashka.curl: the cookie stays out of argv, the last response head counts, 404 throws
+(when-not (= :windows (clove/os*))
+  (let [T (str (java.io.File/createTempFile "clove" "curl") ".d")
+        run (fn [code]
+              (sh "mkdir" "-p" T)
+              (spit (str T "/curl") (str "#!/bin/sh\necho \"$@\" > " T "/argv\ncat > " T "/cfg\n"
+                                         "h=$(sed -n 's/^dump-header = \"\\(.*\\)\"/\\1/p' " T "/cfg)\n"
+                                         "printf 'HTTP/1.1 302 Found\\r\\nA: b\\r\\n\\r\\nHTTP/2 " code "\\r\\nSet-Cookie: x=1\\r\\nset-cookie: y=2\\r\\n\\r\\n' > \"$h\"\n"
+                                         "printf 'a\\377b'\n"))
+              (sh "chmod" "+x" (str T "/curl"))
+              (spit (str T "/t.clj") (str "(require '[babashka.curl :as c]) (let [r (try (c/get \"http://h/\" {:headers {\"Cookie\" \"s=\\\"q\"} :query-params {:a \"b c\"} :as :bytes}) (catch Exception e {:ex (ex-message e)}))] (prn (update r :body vec)))"))
+              (read-string (:out (sh (str "PATH=" T ":$PATH ./clove " T "/t.clj")))))]
+    (assert= {:status 200 :headers {"set-cookie" ["x=1" "y=2"]} :body [97 -1 98] :err "" :exit 0} (run "200"))
+    (assert= "-q -K -\n" (slurp (str T "/argv")))
+    (assert= true (str/includes? (slurp (str T "/cfg")) "header = \"Cookie: s=\\\"q\"\n"))
+    (assert= true (str/includes? (slurp (str T "/cfg")) "url = \"http://h/?a=b%20c\""))
+    (assert= "babashka.curl: status 404" (:ex (run "404")))
+    ;; bb.edn tasks: exec with :org.babashka/cli metadata, shell without a shell
+    (sh "mkdir" "-p" (str T "/src"))
+    (spit (str T "/bb.edn") "{:paths [\"src\"] :tasks {:init (def base 10) go {:doc \"d\" :task (exec 'tk/go)} s (shell \"echo 'a b'  x=\\\"c $d\\\"\" \"e;f\") bad (do (shell {:continue true} \"false\") (shell \"false\"))}}")
+    (spit (str T "/src/tk.clj") "(ns tk)\n(defn go \"d\" {:org.babashka/cli {:coerce {:year :int} :alias {:y :year}}} [m] (prn m))\n")
+    (let [c (.getAbsolutePath (java.io.File. "./clove"))
+          run (fn [a] (sh (str "cd " T " && " c " run " a " 2>&1")))]
+      (assert= "{:year 2026}\n" (:out (run "go -y 2026")))
+      (assert= "a b x=c $d e;f\n" (:out (run "s")))
+      (assert= 1 (:exit (run "bad"))))
+    (sh "rm" "-r" T)))
+
 ;; java.time.LocalDate
 (assert= ["2024-01-15" 2024 3 5 "2024-04-04" "2024-02-29" "2024-02-29" "2025-02-28" "TUESDAY"]
          (let [d (java.time.LocalDate/parse "2024-03-05")]

@@ -5,6 +5,9 @@
 ;;   clove tasks               list the tasks with their docs
 ;;   clove new <name> [dir]    scaffold a project (src/, test/, clove.edn)
 ;;
+;; A bb.edn works where there is no clove.edn, with bare `exec` and `shell`
+;; meaning tasks/exec and tasks/shell as in babashka.
+;;
 ;; clove.edn is found in the cwd or the nearest parent directory:
 ;;
 ;;   {:paths    ["src" "test"]              ; added to the load path, see below
@@ -70,29 +73,38 @@
   Task names become strings, the spelling they arrive in from the CLI."
   [edn]
   (when-not (map? edn) (fail "clove.edn: expected a map"))
+  (when-let [k (first (filter keyword? (keys (dissoc (:tasks edn) :requires :init))))]
+    (fail (str ":tasks option " k " is not supported")))
   {:paths    (mapv str (:paths edn))
-   :requires (vec (:requires edn))
+   :requires (into (vec (:requires edn)) (:requires (:tasks edn)))
+   :init     (:init (:tasks edn))
    :tasks    (into (sorted-map)
                    (map (fn [[k v]] [(str k) (normalize-task (str k) v)]))
-                   (:tasks edn))})
+                   (dissoc (:tasks edn) :requires :init))})
+
+(defn- config-file
+  "The config in the dir with path prefix pre: clove.edn, else bb.edn, or nil."
+  [pre]
+  (first (filter #(clove/file-op* :file? %) [(str pre "clove.edn") (str pre "bb.edn")])))
 
 (defn find-root
   "Relative path (\".\", \"..\", \"../..\" ...) of the nearest dir with a
-  clove.edn, or nil. Relative like clove/project-paths: clove has no
+  clove.edn or bb.edn, or nil. Relative like clove/project-paths: clove has no
   portable cwd, and a path relative to an unchanged cwd stays correct."
   []
   (loop [pre "" n 0]
     (cond
-      (try (slurp (str pre "clove.edn")) true (catch Exception e false))
+      (config-file pre)
       (if (= pre "") "." (subs pre 0 (dec (count pre))))
       (> n 20) nil
       :else (recur (str pre "../") (inc n)))))
 
 (defn load-config [root]
-  (let [f (str root "/clove.edn")]
-    (parse-config (try (read-string (slurp f))
-                       (catch Exception e
-                         (fail (str f ": " (ex-message e))))))))
+  (let [f (config-file (str root "/"))]
+    (assoc (parse-config (try (read-string (slurp f))
+                              (catch Exception e
+                                (fail (str f ": " (ex-message e))))))
+           :bb? (str/ends-with? f "bb.edn"))))
 
 ;; ── names ───────────────────────────────────────────────────────────────────
 
@@ -211,9 +223,34 @@
     (let [ps (map #(if (= root ".") % (str root "/" %)) paths)]
       (alter-var-root #'*load-path* (fn [lp] (vec (distinct (concat ps lp))))))))
 
-(defn- run-clojure [task args]
+(defn shell
+  "babashka.tasks/shell: run cmd, split on spaces outside quotes, plus args
+  with no shell. Output streams; a nonzero exit throws unless :continue."
+  [& args]
+  (let [[opts [cmd & args]] (if (map? (first args)) [(first args) (rest args)] [{} args])
+        words (map (fn [w] (str/replace w #"\"([^\"]*)\"|'([^']*)'" (fn [[_ d s]] (or d s))))
+                   (re-seq #"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+" cmd))
+        line (str/join " " (map #(shell-quote (windows?) (str %)) (concat words args)))
+        line (if-let [d (:dir opts)] (str "cd " (shell-quote (windows?) (str d)) " && " line) line)
+        _ (when-let [k (first (keys (dissoc opts :dir :continue)))] (fail (str "shell: option " k " is not supported")))
+        exit (clove/sh-lines* line (fn [l] (println l) (flush)))]
+    (when-not (or (zero? exit) (:continue opts))
+      (fail (str "`" cmd "` exited " exit)))
+    {:exit exit}))
+
+(defn exec
+  "babashka.tasks/exec: call the function named by sym with *command-line-args*
+  parsed as babashka.cli would, using the var's :org.babashka/cli metadata."
+  [sym]
+  (require '[babashka.cli])
+  (eval (list 'require (list 'quote (symbol (namespace sym)))))
+  (let [v (or (resolve sym) (fail (str "exec: cannot find " sym)))
+        opts (:org.babashka/cli (meta v))]
+    (v ((resolve 'babashka.cli/parse-opts) *command-line-args* (or opts {})))))
+
+(defn- run-clojure [task args bb?]
   (binding [*command-line-args* (seq args)]
-    (eval (:task task)))
+    (eval (if bb? (list 'let '[exec tasks/exec shell tasks/shell] (:task task)) (:task task))))
   0)
 
 (defn- report [e]
@@ -231,7 +268,7 @@
     0))
 
 (def ^:private no-config-message
-  "no clove.edn in this directory or any parent (see `clove new` to start a project)")
+  "no clove.edn or bb.edn in this directory or any parent (see `clove new` to start a project)")
 
 (defn run-task
   "Run tname (after its :depends) from the config at root; exit status."
@@ -251,8 +288,9 @@
                          :else (do (when-not @required
                                      (reset! required true)
                                      (doseq [r (:requires cfg)]
-                                       (eval (list 'require (list 'quote r)))))
-                                   (run-clojure t a)))]
+                                       (eval (list 'require (list 'quote r))))
+                                     (when (:init cfg) (eval (:init cfg))))
+                                   (run-clojure t a (:bb? cfg))))]
             (if (zero? status)
               (recur more)
               (do (binding [*out* *err*]

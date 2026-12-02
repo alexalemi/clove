@@ -2,6 +2,11 @@
 ;; (load-file "fs.clj") or (require 'fs). Flat names: fs/exists? etc.
 ;; Built on clove's file natives: no shell, no FFI.
 
+(defn fs/path
+  "Join parts into a path string, dropping doubled and trailing slashes."
+  [& parts]
+  (let [p (str/replace (str/join "/" (remove #(= "" %) (map str parts))) #"/+" "/")]
+    (if (and (> (count p) 1) (str/ends-with? p "/")) (subs p 0 (dec (count p))) p)))
 (defn fs/exists? [p] (clove/file-op* :exists p))
 (defn fs/directory? [p] (clove/dir?* p))
 (defn fs/regular-file? [p] (clove/file-op* :file? p))

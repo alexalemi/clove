@@ -30,7 +30,7 @@ embedding a scripting language in C, and small standalone binaries.
 - `(doc f)`, `(source f)`, `(dir ns)` and `(apropos "str")` work in scripts
   and at the REPL, and are the fastest way to check a function exists here.
 - `clove.edn` (bb.edn-style `:paths` and `:tasks`) is read from the current
-  directory or a parent. `clove tasks` lists tasks; `clove run <task>` runs one.
+  directory or a parent, or else a `bb.edn`. `clove tasks` lists tasks; `clove run <task>` runs one.
 
 ## Things that differ from JVM Clojure
 

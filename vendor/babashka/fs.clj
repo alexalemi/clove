@@ -3,6 +3,7 @@
 (clove/in-ns* nil)
 (load-file "fs.clj")
 (clove/in-ns* "babashka.fs")
+(def path         fs/path)
 (def exists?      fs/exists?)
 (def directory?   fs/directory?)
 (def regular-file? fs/regular-file?)

@@ -6,6 +6,14 @@
 - Notebooks run `judge` tests and show whether each passes, with the actual
   and expected values when it doesn't.
 - A Neovim plugin for `clove judge`, in `editors/nvim`.
+- `java.time` `ZoneId`, `ZonedDateTime`, `LocalDateTime` and
+  `DateTimeFormatter/ofPattern`, plus `Instant/ofEpochSecond`,
+  `LocalDate.atStartOfDay` and `.getMonth`. Named zones come from the system
+  zone database (not on Windows).
+- `babashka.curl`, over the `curl` program, and `babashka.fs/path`.
+- `clove run` and `clove tasks` read a `bb.edn` when there is no `clove.edn`,
+  with `exec` and `shell` as in babashka.
+- `clojure.java.io/copy` takes a byte array.
 - Regex lookbehind, `(?<=…)` and `(?<!…)`.
 
 ### Fixed
@@ -13,6 +21,10 @@
   its own instead of stopping the run. An unclosed form or string no longer
   passes silently, nor does a `test-error` that doesn't throw. Character
   literals like `\(` no longer confuse it.
+- `LocalDate.format` ignored its formatter, and `LocalDate/parse` with a
+  formatter now throws instead of ignoring it.
+- The local UTC offset was a day off around New Year of a leap year, so
+  `LocalDate/now` gave the wrong date.
 - A stray `)` in a notebook cell is an error instead of hiding what follows.
 
 ## v0.10.1 — 2026-11-30

@@ -150,7 +150,7 @@ and Java-only jars are skipped gracefully), `:git/url` + `:git/sha`/`:git/tag`
 clones and checks out (`io.github.*`/`com.github.*` names infer the URL,
 `:deps/root` respected), `:local/root` copies — and git/local deps recurse
 into their own `deps.edn`. No Java, no `~/.m2`, first coordinate wins. Common JVM interop is shimmed —
-`java.time.Instant`/`DateTimeFormatter` (epoch-backed, real ISO-8601),
+`java.time.Instant`/`ZonedDateTime`/`DateTimeFormatter` (epoch-backed, real ISO-8601),
 `java.util.UUID` (real v4 `random-uuid`), boxed-number methods, class keys for
 `(extend Cls …)` — enough that e.g. `clojure.data.json` vendors and round-trips
 unmodified, including non-ASCII text (astral chars in its `\uXXXX` escaping
@@ -399,7 +399,7 @@ multi-file libraries with internal cross-references load in isolation — `defty
 | `clojure.tools.logging` / `taoensso.timbre` | console loggers (to `*err*`) |
 | `nextjournal.markdown` | markdown → hiccup (pure-Clojure CommonMark subset) |
 | `clj-yaml.core` | YAML ↔ Clojure data (pure-Clojure subset; block/flow, `\|`/`>` scalars) |
-| `babashka.fs` `babashka.process` `babashka.cli` `bencode.core` | scripting batteries |
+| `babashka.fs` `babashka.process` `babashka.cli` `babashka.curl` `bencode.core` | scripting batteries (`babashka.curl` runs `curl`) |
 | `clojure.math.combinatorics`, medley, camel-snake-kebab | |
 
 **Runs with the library's own source on `CLOVE_PATH`** (clone it, point clove at
@@ -439,7 +439,7 @@ reference private puzzle inputs, so they live outside this repo.)
 - **Tests**: `clojure.test` is bundled — `deftest`, `is` (with `thrown?`),
   `testing`, `run-tests`. A failed `(is (= …))` prints a path diff of where the
   values differ.
-- **Tasks**: `clove.edn` holds `:paths` and `:tasks`, as in `bb.edn`:
+- **Tasks**: `clove.edn`, or else `bb.edn`, holds `:paths` and `:tasks`:
   `{:tasks {test "clove test", ci {:depends [lint test] :task (println "ok")}}}`.
 - **Dependencies**: `clove vendor <group/artifact|git-url>` copies a
   pure-Clojure library's sources into `./vendor/` and reports which of its
@@ -573,9 +573,12 @@ embeddability matter; use bb or the JVM where throughput does.
 - Host classes clove models are typed maps with the common methods, not the
   whole class: `java.io.File` (`.getName`, `.exists`, `.listFiles`, …),
   `java.time.LocalDate` (parse/of/now, plus/minus days, months and years,
-  day-of-week, epoch days, `ChronoUnit/DAYS .between`), `Instant` (epoch
-  milliseconds, ISO-8601 via `DateTimeFormatter/ISO_INSTANT`; no other
-  java.time types), and `java.util` collections (`ArrayList`, `HashMap`, `ArrayDeque`,
+  day-of-week, epoch days, `ChronoUnit/DAYS .between`), `Instant`,
+  `LocalDateTime`, `ZonedDateTime` and `ZoneId` (to the millisecond, formatted
+  by `DateTimeFormatter/ISO_INSTANT` or numeric, `MMM`, `EEE` and offset
+  `ofPattern` letters; zone names need a system zone database, so Windows has
+  only `UTC` and fixed offsets; no parsing with a formatter, and no
+  other java.time types), and `java.util` collections (`ArrayList`, `HashMap`, `ArrayDeque`,
   …), which are atoms underneath, so `seq`/`count`/`into`/`=` see their
   contents
 - `clojure.pprint/cl-format` covers the common directives (`~a ~s ~d ~b ~o ~x

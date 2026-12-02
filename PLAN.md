@@ -40,7 +40,8 @@ ordered maps (`map_assoc`/`map_compact`: small = array map, big = HAMT →
 entry in an `order` vector with tombstones), atom validators, `clove/proc*`
 (fork/execvp; popen fallback on Windows), `clove/file-op*`, regex flags
 (`RXF_*` in `rx_dotall`), `format` flags, and `*math-context*`
-(`bd_mc_precision`). Not covered: other java.time types, cl-format `~<~>`.
+(`bd_mc_precision`). Not covered: java.time
+`Duration`/`Period`/`LocalTime` and formatter parsing, cl-format `~<~>`.
 Pre-existing, unrelated: minijax notebook-test has 8 failures (`:=` define
 cells), identical on v0.7.0.
 
