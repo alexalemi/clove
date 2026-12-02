@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -34,8 +34,10 @@ jobs:
           path: "*.tar.gz"
 
   macos:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 20
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'   # run on older macOS than the runner's
     steps:
       - uses: actions/checkout@v4
       - name: Build (arm64) + smoke
@@ -51,7 +53,7 @@ jobs:
       - name: Build + package x86_64
         run: |
           cc -arch x86_64 -O2 -Wall -Wextra -Werror \
-             -Wno-unused-parameter -Wno-unused-function \
+             -Wno-unused-parameter -Wno-unused-function -ffp-contract=off \
              -DCLOVE_SHAREDIR='"/usr/local/share/clove"' \
              -o clove clove.c -lm -ldl
           D=clove-${GITHUB_REF_NAME}-macos-x86_64
@@ -66,7 +68,7 @@ jobs:
   windows:
     # cross-compile from Linux: mingw-w64 is verified to build clove.exe, and
     # the CI matrix already runs the suite on a real Windows runner
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -91,9 +93,10 @@ jobs:
 
   release:
     needs: [linux, macos, windows]
-    # macOS runners are not always available; ship the rest without them
+    # macOS runners are not always available; ship the rest without them, and
+    # say so in the notes
     if: ${{ always() && needs.linux.result == 'success' && needs.windows.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -102,8 +105,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          note=""
+          if [ "${{ needs.macos.result }}" != success ]; then
+            note="**No macOS binaries in this release:** the macOS build did not succeed. install.sh builds from source on macOS."
+            echo "::warning::released without macOS binaries"
+          fi
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --title "clove $GITHUB_REF_NAME" \
-            --generate-notes \
+            --notes "$note" --generate-notes \
             *.tar.gz *.zip

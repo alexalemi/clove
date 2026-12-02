@@ -7,8 +7,12 @@ DESTDIR ?=
 SHAREDIR = $(PREFIX)/share/clove
 BATTERIES = docs.clj claude.clj tasks.clj inspect.clj libc.clj json.clj fs.clj process.clj test.clj jit.clj bundle.clj clerk.clj judge.cljc csp.clj http.clj nrepl.clj peg.clj raylib.clj
 
+# Outside CFLAGS so that overriding it keeps this: fused multiply-adds round
+# once where Java rounds twice.
+FPFLAGS = -ffp-contract=off
+
 clove: clove.c
-	$(CC) $(CFLAGS) -DCLOVE_SHAREDIR='"$(SHAREDIR)"' -o $@ $< -lm -ldl
+	$(CC) $(CFLAGS) $(FPFLAGS) -DCLOVE_SHAREDIR='"$(SHAREDIR)"' -o $@ $< -lm -ldl
 
 run: clove
 	./clove

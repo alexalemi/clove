@@ -10344,7 +10344,10 @@ static Clove *num_qrm(Clove *x, Clove *y, char op, const char *what) {
         else if (isfinite(q)) t = trunc(q);
         else { clove_error_cls("NumberFormatException", "Infinite or NaN"); t = 0; }
         if (op == 'q') return mk_double(t);
-        double m = n - t * d;
+        /* two roundings, as in Java: a compiler that fuses this into an fma
+         * (-mfma, arm64) keeps a residue that mod turns into a whole divisor */
+        volatile double prod = t * d;
+        double m = n - prod;
         if (op == 'm' && m != 0 && (n > 0) != (d > 0)) m += d;   /* NaN stays NaN */
         return mk_double(m);
     }

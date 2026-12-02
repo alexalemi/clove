@@ -37,6 +37,8 @@
 ;; because the FFI section below rebinds `abs` to libc's.
 (assert= [-9223372036854775808 3 2.5 7/2] [(abs -9223372036854775808) (abs -3) (abs -2.5) (abs -7/2)])
 (assert= -1 (rem -7 3))
+; a fused multiply-add left a residue here, and mod turned it into 1.1666666666666667
+(assert= "[0.0 0.0 0.0]" (pr-str [(rem 2.0 1/3) (rem 1.5 (rem 0.1 7)) (mod -7/2 (+ 1/6 1.0))]))
 (assert= 3.5 (/ 7.0 2))
 (assert= true (< 1 2 3))
 (assert= false (< 1 3 2))

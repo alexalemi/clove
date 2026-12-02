@@ -14,7 +14,7 @@ on:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -22,12 +22,19 @@ jobs:
         run: make CFLAGS='-O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function'
       - name: Test (normal + GC stress)
         run: make test-full
+      # A compiler that fuses multiply-adds by default once broke rem/mod. No
+      # FPFLAGS here: an embedder's build has only clove.c's own protection.
+      - name: Conformance with fused multiply-add
+        run: |
+          make clean
+          make CFLAGS='-O2 -mfma' FPFLAGS=
+          make conformance
 
   # The multi-line/vi line editor only runs through a real pty. pexpect comes
-  # from apt (pip is externally managed on ubuntu-latest); CLOVE_REQUIRE_PTY
+  # from apt (pip is externally managed on ubuntu-24.04); CLOVE_REQUIRE_PTY
   # turns a missing pexpect into a failure instead of a silent skip.
   linux-pty:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -41,7 +48,7 @@ jobs:
         run: make test-pty
 
   linux-asan:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -70,7 +77,7 @@ jobs:
   # turns a missing root into a use of a swept cell, and ASan is what turns
   # that use into a report. Slow, so it gets its own job.
   linux-asan-gc-stress:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -87,7 +94,7 @@ jobs:
             grep -v '^PASS$' out.txt | tail -60; exit 1; fi
 
   macos-arm64:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -115,7 +122,7 @@ jobs:
   # Intel coverage without an Intel runner: build the x86_64 slice on the
   # arm64 runner and run the suite under Rosetta 2.
   macos-x86_64-rosetta:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

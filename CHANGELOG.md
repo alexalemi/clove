@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+- `rem` and `mod` of doubles were wrong where the C compiler fuses
+  multiply-adds: the v0.11.0 Linux binary, and probably arm64. `(rem 2.0 1/3)`
+  gave 1.1102230246251565E-16, and `(mod -7/2 (+ 1/6 1.0))` gave
+  1.166666666666667 (both are 0.0).
+
 ## v0.11.0 — 2026-12-02
 
 ### Added

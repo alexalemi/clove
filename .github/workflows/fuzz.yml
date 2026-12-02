@@ -23,8 +23,11 @@ on:
 
 jobs:
   differential:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v4
       - name: Install babashka
@@ -46,3 +49,15 @@ jobs:
           rc=0
           for s in $seeds; do fuzz/fuzz.sh "$s" "$n" || rc=1; done
           exit $rc
+      # One open issue at a time: later failures comment on it.
+      - name: Report a scheduled failure
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          title="Nightly fuzz is failing"
+          body="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID failed at $GITHUB_SHA. The log has the expressions and the seeds that reproduce them."
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"
+          else gh issue create --title "$title" --body "$body"; fi
