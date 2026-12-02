@@ -3,7 +3,17 @@
 ## Unreleased
 
 ### Added
+- Notebooks run `judge` tests and show whether each passes, with the actual
+  and expected values when it doesn't.
+- A Neovim plugin for `clove judge`, in `editors/nvim`.
 - Regex lookbehind, `(?<=…)` and `(?<!…)`.
+
+### Fixed
+- `clove judge` reports errors as `file:line`, and a test that throws fails on
+  its own instead of stopping the run. An unclosed form or string no longer
+  passes silently, nor does a `test-error` that doesn't throw. Character
+  literals like `\(` no longer confuse it.
+- A stray `)` in a notebook cell is an error instead of hiding what follows.
 
 ## v0.10.1 — 2026-11-30
 

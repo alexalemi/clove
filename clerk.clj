@@ -140,17 +140,114 @@
 
 ;; ── evaluation ──
 
+;; ── judge tests ──
+;; Under the judge runner (test expr expected) and friends are snapshots; in a
+;; plain run they expand to nothing. A notebook checks them and shows the
+;; verdict, but never edits the file. This repeats judge.cljc's comparisons
+;; instead of requiring it, because standalone pages load clerk.clj in a
+;; browser that has no files.
+
+(def clerk/judge-kinds
+  {"test" :test "test-error" :error "test-stdout" :stdout "trust" :trust})
+
+(defn clerk/judge-kind
+  "The judge kind of a form, judging by its head's name alone, or nil."
+  [form]
+  (when (and (seq? form) (symbol? (first form)))
+    (clerk/judge-kinds (name (first form)))))
+
+(defn clerk/judge-form?
+  "Does the form's head really name judge's macro here? (use judge) copies the
+  macro into the namespace, so compare what the vars hold, not the vars."
+  [form]
+  (let [j (resolve (symbol "judge" (name (first form))))
+        v (resolve (first form))]
+    (boolean (and j v (some? @j) (some? @v) (identical? @j @v)))))
+
+(defn clerk/judge-pr [v]
+  (if (seq? v) (str "'" (clerk/pr-bounded v)) (clerk/pr-bounded v)))
+
+(defn clerk/judge-run
+  "Check one judge form: {:status :pass|:fail|:new|:error :actual :expected},
+  the last two printed."
+  [form]
+  (let [kind (clerk/judge-kind form)
+        expr (second form)
+        wants (drop 2 form)
+        verdict (fn [actual want ok? show]
+                  (if (seq wants)
+                    {:status (if ok? :pass :fail) :actual (show actual) :expected (show want)}
+                    {:status :new :actual (show actual)}))]
+    (try
+      (case kind
+        ;; a filled trust is never re-run
+        :trust (if (seq wants)
+                 {:status :pass :actual (clerk/judge-pr (eval (first wants)))}
+                 {:status :new :actual (clerk/judge-pr (eval expr))})
+        :test (let [got (eval expr)
+                    want (when (seq wants) (eval (first wants)))]
+                (verdict got want (= got want) clerk/judge-pr))
+        :error (let [msg (try (eval expr) nil
+                              (catch Throwable e (or (ex-message e) "")))
+                     want (when (seq wants) (eval (first wants)))]
+                 (if (nil? msg)
+                   {:status :error :actual "did not throw"}
+                   (verdict msg want (= msg want) pr-str)))
+        :stdout (let [val (atom nil)
+                      out (with-out-str (reset! val (eval expr)))
+                      got (if (nil? @val) [out] [out @val])
+                      want (mapv eval wants)]
+                  (verdict got want (= got want)
+                           (fn [xs] (str/join " " (map clerk/judge-pr xs))))))
+      (catch Throwable e {:status :error :actual (ex-message e)}))))
+
+(def clerk/judge-results (atom []))
+
+(defn clerk/judge-step
+  "Run a form that looks like a judge test: check it if it is one, else eval
+  it. Decided when the form is reached, so a require earlier in the cell counts."
+  [form]
+  (if (clerk/judge-form? form)
+    (do (swap! clerk/judge-results conj (clerk/judge-run form)) nil)
+    (eval form)))
+
+(defn clerk/judge-rewrite
+  "Cell form (do f ...): top-level forms that look like judge tests become
+  judge-step calls. Any other cell comes back untouched."
+  [cell]
+  (if (some clerk/judge-kind (rest cell))
+    (apply list 'do (map (fn [f] (if (clerk/judge-kind f)
+                                   (list 'clerk/judge-step (list 'quote f))
+                                   f))
+                         (rest cell)))
+    cell))
+
+(defn clerk/check-closers!
+  "A stray closer would end the wrapping (do ...) early and silently drop the
+  rest of the cell, so make it an error."
+  [text]
+  (when-not (= :clerk/end (try (last (read-string (str "[" text "\n:clerk/end]")))
+                               (catch Throwable e nil)))
+    (throw (ex-info "unmatched closing delimiter" {}))))
+
 (defn clerk/eval-cell
-  "Eval one code cell in the root env. Captures stdout; isolates errors."
+  "Eval one code cell in the root env. Captures stdout; isolates errors. A cell
+  with judge tests also gets :tests, their verdicts."
   [text]
   (let [val (atom nil)
         err (atom nil)
+        _ (reset! clerk/judge-results [])
         out (with-out-str
               ;; a def cell shows (and caches) the value, as Clerk does
-              (try (reset! val (let [v (eval (read-string (str "(do " text "\n)")))]
-                                 (if (var? v) @v v)))
-                   (catch Throwable e (reset! err (ex-message e)))))]
-    {:value @val :error @err :out out}))
+              (try (let [cell (read-string (str "(do " text "\n)"))]
+                     (clerk/check-closers! text)
+                     (reset! val (let [v (eval (clerk/judge-rewrite cell))]
+                                   (if (var? v) @v v))))
+                   (catch Throwable e (reset! err (ex-message e)))))
+        res {:value @val :error @err :out out}]
+    (if (seq @clerk/judge-results)
+      (assoc res :tests @clerk/judge-results)
+      res)))
 
 ;; ── incremental cache ──
 ;; Live editing re-renders the whole file on every save; naively that
@@ -473,6 +570,17 @@
 (defn clerk/render-md [c]
   (str "<section class=\"cell md\">" (clerk/md->html (:text c)) "</section>"))
 
+(defn clerk/render-test [{:keys [status actual expected]}]
+  (let [mark (fn [m] (str "<span class=\"mark\">" m "</span> "))
+        line (fn [label v] (str label (clerk/escape v)))]
+    (str "<pre class=\"judge " (name status) "\">"
+         (case status
+           :pass (str (mark "✓") (line "" actual))
+           :fail (str (mark "✗") (line "got      " actual) "\n" (line "  expected " expected))
+           :new (str (mark "○") (line "not recorded yet: " actual))
+           :error (str (mark "✗") (line "" actual)))
+         "</pre>")))
+
 (defn clerk/render-code
   "Render an ALREADY-evaluated code cell (result r) to HTML."
   [c r]
@@ -488,6 +596,8 @@
            (nil? (:value r)) ""
            (fn? (:value r)) ""          ; defn cells: the source is the story
            :else (clerk/render-value (:value r)))
+         ;; verdicts show even when the result is hidden
+         (str/join "" (map clerk/render-test (:tests r)))
          "</section>")))
 
 (defn clerk/render-cell
@@ -560,6 +670,12 @@ pre{overflow-x:auto;margin:0}
 .out{border-left:3px dashed var(--rule);padding:.25rem .95rem;color:var(--ink-soft);margin-top:.45rem}
 .err{border-left:3px solid var(--err);background:var(--err-bg);color:var(--err);
      padding:.5rem .95rem;margin-top:.45rem;border-radius:0 6px 6px 0}
+.judge{border-left:3px solid var(--accent);padding:.25rem .95rem;margin-top:.45rem}
+.judge.new{border-left-style:dashed;color:var(--ink-soft)}
+.judge .mark{font-weight:700}
+.judge.pass{border-color:var(--hl-kwd)}
+.judge.pass .mark{color:var(--hl-kwd)}
+.judge.fail,.judge.error{border-color:var(--err);background:var(--err-bg);color:var(--err)}
 .value{border-left:3px solid var(--accent);padding:.25rem .95rem;margin-top:.45rem}
 .raw{margin-top:.45rem}
 table{border-collapse:collapse;margin-top:.45rem;font:13.5px/1.5 var(--font-mono)}

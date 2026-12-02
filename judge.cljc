@@ -42,18 +42,28 @@
 
 (defn judge-forms
   "Source text → vector of {:start :end :text} for each top-level form
-  (comments and whitespace excluded). Char-offset based."
+  (comments and whitespace excluded). Char-offset based. Throws, with :pos in
+  ex-data, on a form that never closes or a stray closer: skipping the rest of
+  the file would report its tests as passing."
   [src]
   (let [n (count src)]
     (loop [i 0 forms [] start nil depth 0 instr false]
       (if (>= i n)
-        forms
+        (cond
+          (or instr (pos? depth))
+          (throw (ex-info (if instr "unterminated string in the form starting here"
+                              "the form starting here is never closed")
+                          {:pos start}))
+          start (conj forms {:start start :end n :text (subs src start n)})
+          :else forms)
         (let [c (subs src i (inc i))]
           (cond
             instr
             (cond (= c "\\") (recur (+ i 2) forms start depth true)
                   (= c "\"") (recur (inc i) forms start depth false)
                   :else      (recur (inc i) forms start depth true))
+            (= c "\\")                      ; char literal: \( \" \; ...
+            (recur (+ i 2) forms (or start i) depth false)
             (= c ";")                       ; comment to end of line
             (let [j (or (str/index-of src "\n" i) n)]
               (recur j forms start depth false))
@@ -63,6 +73,8 @@
             (recur (inc i) forms (or start i) (inc depth) false)
             (str/includes? ")]}" c)
             (let [d (dec depth)]
+              (when (neg? d)
+                (throw (ex-info (str "unmatched " c) {:pos i})))
               (if (and (zero? d) start)
                 (recur (inc i) (conj forms {:start start :end (inc i)
                                             :text (subs src start (inc i))})
@@ -91,6 +103,8 @@
             (cond (= c "\\") (recur (+ i 2) els start depth true)
                   (= c "\"") (recur (inc i) els start depth false)
                   :else (recur (inc i) els start depth true))
+            (= c "\\")
+            (recur (+ i 2) els (or start i) depth false)
             (= c ";")
             (let [j (or (str/index-of text "\n" i) (dec n))]
               (recur j els start depth false))
@@ -143,6 +157,12 @@
 (def judge-corrections (atom []))   ; {:file :line :old :new :start :end}
 (def judge-pass (atom 0))
 (def judge-fail (atom 0))
+(def judge-errors (atom 0))         ; failures no correction can fix
+
+(defn judge-error! [file src form-rec head msg]
+  (swap! judge-errors inc)
+  (println (str file ":" (judge-line-of src (:start form-rec))
+                " " head ": " msg)))
 
 (defn judge-record! [file src form-rec drop-from snaps]
   (let [text (:text form-rec)
@@ -182,9 +202,7 @@
       (let [msg (try (do (eval expr) :judge-no-error)
                      (catch Throwable e (ex-message e)))]
         (if (= msg :judge-no-error)
-          (do (swap! judge-fail inc)
-              (println (str file ":" (judge-line-of src (:start form-rec))
-                            " test-error: expression did not throw")))
+          (judge-error! file src form-rec "test-error" "expression did not throw")
           (if (and (seq expected) (= msg (eval (first expected))))
             (swap! judge-pass inc)
             (judge-record! file src form-rec
@@ -206,22 +224,40 @@
    "test-stdout" :stdout "judge/test-stdout" :stdout
    "trust" :trust "judge/trust" :trust})
 
+(defn judge-load-error [file src pos msg]
+  (println (str file (when pos (str ":" (judge-line-of src pos)))
+                " error: " msg))
+  :load-error)
+
 (defn judge-run-file
   "Eval a file judge-style. Returns nil, or :load-error."
   [file]
-  (let [src (slurp file)]
-    (try
-      (doseq [form-rec (judge-forms src)]
-        (let [form (read-string (:text form-rec))]
-          (if-let [kind (and (list? form)
-                             (symbol? (first form))
-                             (get judge-heads (str (first form))))]
-            (judge-eval-test file src form-rec form kind)
-            (eval form))))
-      nil
-      (catch Throwable e
-        (println (str "judge: error loading " file ": " (ex-message e)))
-        :load-error))))
+  (let [src (try (slurp file)
+                 (catch Throwable e (judge-load-error file nil nil (ex-message e)) nil))
+        forms (when src
+                (try (judge-forms src)
+                     (catch Throwable e
+                       (judge-load-error file src (:pos (ex-data e)) (ex-message e))
+                       nil)))]
+    (if (nil? forms)
+      :load-error
+      (reduce
+        (fn [_ form-rec]
+          (try
+            (let [form (read-string (:text form-rec))
+                  head (when (and (list? form) (symbol? (first form)))
+                         (str (first form)))]
+              (if-let [kind (get judge-heads head)]
+                ;; a test that throws fails alone; the rest still run
+                (try (judge-eval-test file src form-rec form kind)
+                     (catch Throwable e
+                       (judge-error! file src form-rec head
+                                     (str "threw " (ex-message e)))))
+                (eval form))
+              nil)
+            (catch Throwable e
+              (reduced (judge-load-error file src (:start form-rec) (ex-message e))))))
+        nil forms))))
 
 ;; ── diff display + application ──
 
@@ -273,6 +309,10 @@
               by-file (group-by :file cs)]
           (cond
             @load-err 2
+            (and (empty? cs) (pos? @judge-errors))
+            (do (println (str "judge: " @judge-pass " passed, "
+                              @judge-errors " failed"))
+                1)
             (empty? cs)
             (do (println (str "judge: " @judge-pass " test"
                               (if (= 1 @judge-pass) "" "s") " passed"))
@@ -290,14 +330,14 @@
                 (println (str "judge: updated " f " ("
                               (count fcs) " correction"
                               (if (= 1 (count fcs)) "" "s") ")")))
-              (if (= (count @accepted) (count cs)) 0 1))
+              (if (and (zero? @judge-errors) (= (count @accepted) (count cs))) 0 1))
             accept?
             (do (doseq [[f fcs] by-file]
                   (judge-apply f fcs f)
                   (println (str "judge: updated " f " ("
                                 (count fcs) " correction"
                                 (if (= 1 (count fcs)) "" "s") ")")))
-                0)
+                (if (zero? @judge-errors) 0 1))
             :else
             (do (doseq [c cs] (judge-show c))
                 (doseq [[f fcs] by-file]
@@ -307,6 +347,7 @@
                 (println (str "judge: " @judge-pass " passed, "
                               (count cs) " correction"
                               (if (= 1 (count cs)) "" "s")
+                              (when (pos? @judge-errors) (str ", " @judge-errors " failed"))
                               " (run with -a to accept, -i to review)"))
                 1)))))))
 

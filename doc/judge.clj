@@ -78,11 +78,22 @@
 ;;
 ;; ## The tests stay in the file
 ;;
-;; Outside of judge, these four are macros that expand to nothing. Running
+;; Outside of judge and notebooks, these four are macros that expand to nothing. Running
 ;; `clove words.clj` costs nothing for the tests and prints nothing for them,
 ;; so a library or a script can keep its tests next to the code they check.
 ;; The `require` is what makes that work: without it, `test` is
 ;; `clojure.core/test`, which takes one argument.
+;;
+;; ## In a notebook
+;;
+;; `clove notebook` runs the tests it shows. Under each one is a ✓ and the
+;; value, a ✗ with the actual and expected values, or a ○ for a test you
+;; haven't recorded yet. The notebook never edits your file.
+;;
+;; ## In Neovim
+;;
+;; `editors/nvim` in the repo has a plugin that marks each test ✓ or ✗ in the
+;; buffer. Setup is at the top of `lua/clovejudge.lua`.
 ;;
 ;; ## Exit codes and babashka
 ;;

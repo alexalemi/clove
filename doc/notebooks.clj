@@ -49,6 +49,8 @@
 ;; `clerk/register-viewer!`, which takes a predicate and a function returning
 ;; HTML.
 ;;
+;; [Snapshot tests](judge.html) show whether they pass.
+;;
 ;; ## Pages that run
 ;;
 ;; With `-S`, the page carries clove compiled to WebAssembly. It reruns every

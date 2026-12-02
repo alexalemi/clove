@@ -1639,6 +1639,37 @@
 (clerk/render-file "/tmp/clove-nb.clj" false)
 (assert= 5 rres)                                      ; remove B's redef: falls back to A
 (sh "rm -f /tmp/clove-nb.clj")
+; judge tests in a notebook show a verdict; without judge, test is just test
+(spit "/tmp/clove-nb.clj" "(ns nbj (:refer-clojure :exclude [test]) (:require [judge :refer [test test-error trust]]))\n(defn jf [x] (* 2 x))\n(test (jf 3) 6)\n(test (jf 3) 7)\n(test (jf 3))\n(test (map jf [1 2]) '(2 4))\n(test-error (throw (ex-info \"boom\" {})) \"boom\")\n(test-error 3 \"boom\")\n(trust (throw (ex-info \"re-run\" {})) 1)\n(test (no-such-fn 1) 1)\n")
+(let [verdicts (fn [] (mapv second (re-seq #"<pre class=\"judge ([a-z]+)\">" (clerk/render-file "/tmp/clove-nb.clj" false))))
+      h (clerk/render-file "/tmp/clove-nb.clj" false)]
+  (assert= ["pass" "fail" "new" "pass" "pass" "error" "pass" "error"] (verdicts))
+  (assert= true (str/includes? h "<span class=\"mark\">✗</span> got      6\n  expected 7"))
+  (assert= true (str/includes? h "<span class=\"mark\">✓</span> '(2 4)"))
+  ; a cached verdict follows its dependencies
+  (spit "/tmp/clove-nb.clj" (str/replace (slurp "/tmp/clove-nb.clj") "(* 2 x)" "(inc (* 2 x))"))
+  (assert= ["fail" "pass" "new"] (vec (take 3 (verdicts)))))
+(in-ns 'user)
+(sh "rm -f /tmp/clove-nb.clj")
+(clerk/eval-cell "(ns nbmine (:refer-clojure :exclude [test]))")
+(clerk/eval-cell "(defn test [a] [a :x])")
+(assert= {:value [1 :x] :error nil :out ""} (clerk/eval-cell "(test 1)"))
+(assert= true (string? (:error (clerk/eval-cell "(+ 1 2))"))))   ; stray closer is not dropped
+; judge reports errors with a line, and never passes a file it couldn't finish
+(let [run (fn [src] (spit "/tmp/clove-judge-err.clj" (str "(require '[judge :refer [test test-error]])\n" src))
+            (let [r (sh "./clove judge /tmp/clove-judge-err.clj")] [(:exit r) (:out r)]))
+      has? (fn [[exit out] code text] (and (= exit code) (str/includes? out text)))]
+  (assert= true (has? (run "(nope 1)\n") 2 "clj:2 error: "))
+  (assert= true (has? (run "(test 1 1)\n(defn g [x]\n  x\n") 2 "clj:3 error: the form starting here is never closed"))
+  (assert= true (has? (run "(test 1 1))\n") 2 "clj:2 error: unmatched )"))
+  (assert= true (has? (run "(test (str \"abc) 2)\n") 2 "unterminated string"))
+  (assert= true (has? (run "(test-error 3 \"x\")\n") 1 "0 passed, 1 failed"))
+  (assert= true (has? (run "(test (/ 1 0) 1)\n(test 2 2)\n") 1 "clj:2 test: threw "))
+  (assert= true (has? (run "(test (/ 1 0) 1)\n(test 2 2)\n") 1 "1 passed, 1 failed"))
+  (assert= true (has? (run "(test (str \\( \\\") \"(\\\"\")\n") 0 "1 test passed")))
+(sh "rm -f /tmp/clove-judge-err.clj /tmp/clove-judge-err.clj.tested")
+(in-ns 'user)
+(assert= nil (:tests (clerk/eval-cell "(+ 1 2)")))
 ; percent cell renders only its last value; a trailing nil suppresses output
 (spit "/tmp/clove-nb.clj" ";; %%\n(def pa 1)\n(+ pa 100)\n;; %%\n(+ pa 200)\nnil\n")
 (let [h (clerk/render-file "/tmp/clove-nb.clj" false)]
