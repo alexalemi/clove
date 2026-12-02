@@ -11340,9 +11340,9 @@ static Clove *prim_seq_p(CloveEnv *env, Clove **argv, int nargs) {
  * \p{..}/\P{..} (POSIX names ASCII-only like Java; L Lu Ll N approximate
  * Unicode by script ranges), escapes \t \n \r \f \a \e \cX \0ooo \xHH
  * \x{h..} \uHHHH, \Q..\E, groups ( ) (?: ) (?<name> ) (?> ), lookahead
- * (?= ) (?! ), backrefs \1..\9, inline flags (?imsx-imsx) and scoped
+ * (?= ) (?! ), lookbehind (?<= ) (?<! ), backrefs \1..\9, inline flags (?imsx-imsx) and scoped
  * (?i:X), quantifiers * + ? {n} {n,} {n,m} with lazy and possessive forms.
- * Unsupported constructs (lookbehind, \k<name>, \G, \R, ...) are a loud
+ * Unsupported constructs (\k<name>, \G, \R, ...) are a loud
  * error rather than a silent non-match.
  *
  * A quantified single-character atom becomes one RX_REP node that scans
@@ -11353,7 +11353,8 @@ static Clove *prim_seq_p(CloveEnv *env, Clove **argv, int nargs) {
  * empty-match cycles. */
 
 enum { RX_CHAR, RX_ANY, RX_CLASS, RX_BOL, RX_EOL, RX_STAR, RX_LOOP,
-       RX_ALT, RX_JOIN, RX_GS, RX_GE, RX_LA, RX_BACKREF, RX_WB, RX_REP, RX_ATOMIC };
+       RX_ALT, RX_JOIN, RX_GS, RX_GE, RX_LA, RX_BACKREF, RX_WB, RX_REP, RX_ATOMIC,
+       RX_LB, RX_LBEND };
 
 /* flags, per node: RXF_DOTALL (?s) . matches line ends, RXF_ICASE (?i)
  * ASCII case-insensitive, RXF_MULTI (?m) ^/$ at line breaks */
@@ -11367,19 +11368,20 @@ typedef struct Rx Rx;
 struct Rx {
     uint8_t type;
     bool lazy;
-    bool neg;                  /* class: complement; LA: negative; WB: \B */
+    bool neg;                  /* class: complement; LA/LB: negative; WB: \B */
     bool possessive;           /* RX_REP: never back off */
     uint8_t flags;             /* RXF_* in force where the node was parsed */
     uint8_t nur, nprop;
     uint8_t props[RX_MAX_PROPS];  /* class: property ids, | 0x80 when negated */
     int32_t cp;                /* RX_CHAR: the codepoint; BOL/EOL: anchor kind */
     int group;
-    int min, max;              /* RX_REP bounds; max < 0: unbounded */
+    int min, max;              /* RX_REP bounds, RX_LB width; max < 0: unbounded */
     uint8_t bits[32];          /* class member set for codepoints < 256 */
     int32_t ur[RX_MAX_URANGES * 2];  /* class: [lo,hi] pairs past 255 */
     Rx *next, *child, *alt, *owner;  /* class: child = nested classes (linked
                                       * by alt), owner = && operand */
-    const char *last;          /* star: last entry position (cycle guard) */
+    const char *last;          /* star: last entry position (cycle guard);
+                                * LB: where the child must end */
 };
 
 #define RX_MAX_NODES 1024
@@ -11660,6 +11662,34 @@ static Rx *rx_parse_class(RxC *c) {
 
 static RxChain rx_parse_alt(RxC *c);
 
+#define RX_INF (1 << 30)
+static int rx_wadd(int a, int b) { return a >= RX_INF - b ? RX_INF : a + b; }
+/* Bounds on the codepoints a chain consumes. *hi may be too wide, never too
+ * narrow: RX_LB tries no start outside them. */
+static void rx_width(const Rx *r, int *lo, int *hi) {
+    *lo = *hi = 0;
+    for (; r; r = r->next) {
+        int a = 0, b = 0;
+        switch (r->type) {
+            case RX_CHAR: case RX_ANY: case RX_CLASS: a = b = 1; break;
+            case RX_REP: a = r->min; b = r->max < 0 ? RX_INF : r->max; break;
+            case RX_STAR: case RX_BACKREF: b = RX_INF; break;
+            case RX_ATOMIC: rx_width(r->child, &a, &b); break;
+            case RX_ALT: {
+                int a2, b2;
+                rx_width(r->child, &a, &b);
+                rx_width(r->alt, &a2, &b2);
+                if (a2 < a) a = a2;
+                if (b2 > b) b = b2;
+                break;
+            }
+            default: break;   /* zero-width; JOIN, LOOP and LBEND have no next */
+        }
+        *lo = rx_wadd(*lo, a);
+        *hi = rx_wadd(*hi, b);
+    }
+}
+
 /* One atom: a single char-matcher, class, group, or anchor. */
 static RxChain rx_parse_atom(RxC *c) {
     RxChain ch = {NULL, NULL};
@@ -11687,9 +11717,24 @@ static RxChain rx_parse_atom(RxC *c) {
                 while (isalnum((unsigned char)*c->p)) c->p++;
                 if (*c->p != '>') clove_error("regex: bad named group");
                 c->p++;
+            } else if (k == '<' && (c->p[2] == '=' || c->p[2] == '!')) {   /* lookbehind */
+                bool neg = c->p[2] == '!';
+                c->p += 3;
+                RxChain inner = rx_parse_alt(c);
+                c->flags = saved_flags;
+                if (*c->p != ')') clove_error("regex: missing )");
+                c->p++;
+                Rx *lb = rx_node(c, RX_LB), *end = rx_node(c, RX_LBEND);
+                lb->neg = neg;
+                end->owner = lb;
+                lb->child = inner.h ? inner.h : end;
+                if (inner.t) inner.t->next = end;
+                rx_width(lb->child, &lb->min, &lb->max);
+                if (lb->max >= RX_INF) lb->max = -1;
+                ch.h = ch.t = lb;
+                return ch;
             } else if (k == '<') {
-                clove_error("regex: lookbehind (?<= (?<! is not supported; use the "
-                            "peg battery for lookbehind-style matching");
+                clove_error("regex: bad named group");
             } else {
                 /* inline flags: (?imsx-imsx) for the rest of the group, (?i:X) scoped */
                 const char *q = c->p + 1;
@@ -12029,6 +12074,22 @@ static bool rx_m(Rx *r, const char *s) {
             if (m == r->neg) return false;
             return rx_m(r->next, s);
         }
+        case RX_LB: {
+            /* zero-width lookbehind: the child must match from some earlier
+             * start and end exactly here. Nearest start first, like Java. */
+            const char *p = s, *save = r->last;
+            bool m = false;
+            r->last = s;
+            for (int n = 0; ; n++) {
+                rx_step();
+                if (n >= r->min && (m = rx_m(r->child, p))) break;
+                if (p == rx_str_begin || (r->max >= 0 && n >= r->max)) break;
+                p = rx_back1(p, rx_str_begin);
+            }
+            r->last = save;
+            return m != r->neg && rx_m(r->next, s);
+        }
+        case RX_LBEND: return s == r->owner->last;
         case RX_ATOMIC: {
             /* the child's first match is final: no backtracking into it */
             const char *save_end = rx_match_end;

@@ -1882,6 +1882,19 @@
 (assert= "a" (re-find #"a(?!b)" "ab ac"))
 (assert= "foobar" (re-matches #"foo(?=bar)bar" "foobar"))
 (assert= nil (re-find #"a(?!b)" "ab"))
+;; regex lookbehind: alternatives, nearest start first, codepoints, string start, empty body
+(assert= ["b" nil "c" "b" ["b" "a"] "x" "x" "b" nil nil]
+         [(re-find #"(?<=a)b" "ab") (re-find #"(?<!a)b" "ab") (re-find #"(?<=a|ab)c" "abc") (re-find #"(?<=a*)b" "aab")
+          (re-find #"(?<=(a+))b" "aaab") (re-find #"(?<=é.)x" "é日x") (re-find #"(?<=\R)x" "\r\nx")
+          (re-find #"(?<=(?<!x)a)b" "xab ab") (re-find #"(?<!)b" "ab") (re-find #"(?<=(?>a|ab))c" "abc")])
+(assert= [nil "b" "" nil nil] [(re-find #"(?<=a)b" "b") (re-find #"(?<!a)b" "b") (re-find #"(?<!a)" "") (re-find #"(?<=a)" "") (re-find #"(?<=..)x" "éx")])
+(assert= ["1,234,567" ["foo" "Bar"] '("b" "" "c") ["b" "b" nil] "ab"]
+         [(str/replace "1234567" #"(?<=\d)(?=(\d{3})+$)" ",") (str/split "fooBar" #"(?<=[a-z])(?=[A-Z])") (re-seq #"(?<=,)[^,]*" "a,b,,c")
+          (let [m (re-matcher #"(?<=a)b" "abab")] [(re-find m) (re-find m) (re-find m)]) (re-matches #"ab(?<=ab)" "ab")])
+;; Java rejects these two
+(assert= [["d" "bc"] ["ab" "a"]] [(re-find #"(?<=(a|bc)+)d" "abcd") (re-find #"(a|b)(?<=\1)b" "ab")])
+;; a bounded lookbehind must not scan back to the start of the string
+(assert= 200000 (count (re-seq #"(?<=,)a" (apply str (repeat 200000 ",a")))))
 
 ; (ns x) enters x: defs land under x/, syntax-quote qualifies defined syms
 (ns clove.nstest)
@@ -4346,7 +4359,7 @@
 (assert= [1000000 700000] [(count (re-matches #".*" (apply str (repeat 1000000 "a")))) (count (re-find #"\w+" (apply str (repeat 700000 "a"))))])
 ;; regex: negated shorthands in classes, unknown escapes throw, Java escapes and anchors
 (assert= [["" "1" "2"] ", " "ab"] [(str/split "a1b2" #"[\D]") (re-find #"[\W]+" "ab, cd") (re-find #"[\S]+" "  ab cd")])
-(assert= [:err :err :err] (mapv #(try (re-pattern %) (re-find (re-pattern %) "y") (catch Exception _ :err)) ["\\y" "(?z)a" "(?<=a)b"]))
+(assert= [:err :err :err] (mapv #(try (re-pattern %) (re-find (re-pattern %) "y") (catch Exception _ :err)) ["\\y" "(?z)a" "(?<1>a)b"]))
 (assert= ["a.b**" nil "ab" nil "ab" "ab" "ABC" "θηα" 100]
          [(re-find #"\Qa.b*\E+" "a.b**x") (re-find #"\Qa.b\E" "axb") (re-find #"\Aab" "ab") (re-find #"ab\z" "ab\n")
           (re-find #"ab\Z" "ab\n") (re-find #"ab$" "ab\n") (re-find #"\x41\u0042\0103" "ABC") (re-find #"[αβγδεζηθ]+" "xθηα")

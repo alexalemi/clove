@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- Regex lookbehind, `(?<=…)` and `(?<!…)`.
+
 ## v0.10.1 — 2026-11-30
 
 ### Added
